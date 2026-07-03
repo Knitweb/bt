@@ -13,6 +13,8 @@ def test_homepage_links_exchange_memorials() -> None:
 
     assert './memorials/' in html
     assert "Exchange memorials" in html
+    assert './legacy/' in html
+    assert "EURBT legacy" in html
 
 
 def test_exchange_memorial_index_lists_all_exchanges() -> None:
@@ -53,3 +55,53 @@ def test_readme_mentions_exchange_memorials() -> None:
     assert "docs/memorials/" in readme
     assert "Intersango, Cryptsy" in readme
     assert "Mt. Gox" in readme
+    assert "docs/legacy/" in readme
+    assert "EURBT exchange design" in readme
+
+
+def test_eurbt_legacy_reconstruction_is_evidence_based() -> None:
+    html = read_doc("legacy/index.html")
+
+    for phrase in (
+        "Original code not found in Git",
+        "febuz/EURBT",
+        "evidence-based reconstruction",
+        "not production source",
+        "Start Deal",
+        "EUR sent",
+        "EUR received",
+        "BTC sent",
+        "BTC received",
+        "AngularJS",
+        "PHP server",
+        "REST API",
+        "OAuth / JWT",
+        "ISO-8601 timestamps",
+        "translations.xlsx",
+    ):
+        assert phrase in html
+
+    for table_name in (
+        "user",
+        "customs",
+        "guard",
+        "promotor",
+        "ip",
+        "darth",
+        "accountant",
+        "wallet",
+        "banker",
+        "creditor",
+        "dealer",
+        "exchange",
+        "subscription",
+        "slut",
+        "messenger",
+    ):
+        assert f"<code>{table_name}</code>" in html
+
+    assert "signed portable orders" in html
+    assert "hosted-wallet" in html
+    assert "innerHTML" not in html
+    assert 'onclick="' not in html
+    assert "onclick='" not in html

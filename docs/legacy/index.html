@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>EURBT Legacy Reconstruction - BT</title>
+    <link rel="stylesheet" href="../styles.css" />
+    <link rel="stylesheet" href="./legacy.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar">
+        <div>
+          <h1>EURBT legacy</h1>
+          <p class="subline">Recovered exchange design evidence, rebuilt as BT migration memory.</p>
+        </div>
+        <nav class="legacy-nav" aria-label="legacy navigation">
+          <a href="../">BT DEX</a>
+          <a href="../memorials/">Exchange memorials</a>
+          <a href="https://github.com/Knitweb/bt">GitHub</a>
+        </nav>
+      </header>
+
+      <section class="legacy-hero" aria-label="recovery status">
+        <div>
+          <p class="stamp">Source recovery status</p>
+          <h2>Original code not found in Git</h2>
+          <p>
+            The private <code>febuz/EURBT</code> repository was found, but the normal Git repository is empty.
+            The reconstruction below is based on local 2014 design artifacts: a phpMyAdmin relationship
+            screenshot, an application architecture screenshot, an email-deal document, and a translations sheet.
+          </p>
+        </div>
+        <div class="status-card">
+          <span>confidence</span>
+          <strong>evidence-based reconstruction</strong>
+          <span>not production source</span>
+        </div>
+      </section>
+
+      <section class="legacy-grid" aria-label="EURBT reconstruction">
+        <article class="legacy-panel flow-panel">
+          <div class="panel-head compact">
+            <h2>Deal Flow</h2>
+            <span>from Email Deal.docx</span>
+          </div>
+          <ol class="deal-steps">
+            <li>
+              <strong>Start Deal</strong>
+              <span>Buyer starts a BTC-for-EUR deal and receives bank-transfer instructions.</span>
+            </li>
+            <li>
+              <strong>EUR sent</strong>
+              <span>Buyer confirms payment with the unique transfer ID in the description.</span>
+            </li>
+            <li>
+              <strong>EUR received</strong>
+              <span>Seller confirms receipt before any Bitcoin address is released for the next step.</span>
+            </li>
+            <li>
+              <strong>BTC sent</strong>
+              <span>Seller sends BTC and confirms the on-chain payment action.</span>
+            </li>
+            <li>
+              <strong>BTC received</strong>
+              <span>Buyer confirms final receipt and can comment on the completed transaction.</span>
+            </li>
+          </ol>
+        </article>
+
+        <article class="legacy-panel mock-panel">
+          <div class="panel-head compact">
+            <h2>Rebuilt Ticket</h2>
+            <span>EUR/BTC escrow-era UX</span>
+          </div>
+          <div class="legacy-ticket" aria-label="static EURBT deal ticket reconstruction">
+            <div class="ticket-row">
+              <span>Pair</span>
+              <strong>EUR / BTC</strong>
+            </div>
+            <div class="ticket-row">
+              <span>Action</span>
+              <strong>Buy BTC</strong>
+            </div>
+            <div class="ticket-row">
+              <span>Transfer reference</span>
+              <strong>6-digit unique ID</strong>
+            </div>
+            <div class="ticket-stage">
+              <span>Start Deal</span>
+              <span>EUR sent</span>
+              <span>EUR received</span>
+              <span>BTC sent</span>
+              <span>BTC received</span>
+            </div>
+          </div>
+        </article>
+
+        <article class="legacy-panel architecture-panel">
+          <div class="panel-head compact">
+            <h2>Application Shape</h2>
+            <span>from App architecture.png</span>
+          </div>
+          <div class="architecture-map" aria-label="architecture reconstruction">
+            <span>Browser / app clients</span>
+            <span>AngularJS views</span>
+            <span>PHP server</span>
+            <span>REST API v1/v2</span>
+            <span>OAuth / JWT</span>
+            <span>MySQL orders</span>
+            <span>MySQL user docs</span>
+            <span>Chat server</span>
+            <span>ISO-8601 timestamps</span>
+          </div>
+        </article>
+
+        <article class="legacy-panel schema-panel">
+          <div class="panel-head compact">
+            <h2>Recovered Schema Terms</h2>
+            <span>from btclog screenshot</span>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Area</th>
+                <th>Recovered tables</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Identity</td>
+                <td><code>user</code>, <code>customs</code>, <code>guard</code>, <code>promotor</code></td>
+              </tr>
+              <tr>
+                <td>Access</td>
+                <td><code>ip</code>, <code>darth</code>, activation hashes, session IDs</td>
+              </tr>
+              <tr>
+                <td>Money rails</td>
+                <td><code>accountant</code>, <code>wallet</code>, <code>banker</code>, <code>creditor</code></td>
+              </tr>
+              <tr>
+                <td>Market</td>
+                <td><code>dealer</code>, <code>exchange</code>, <code>subscription</code>, <code>slut</code></td>
+              </tr>
+              <tr>
+                <td>Communication</td>
+                <td><code>messenger</code>, email hashes, read and confirmation tracking</td>
+              </tr>
+            </tbody>
+          </table>
+        </article>
+
+        <article class="legacy-panel migration-panel">
+          <div class="panel-head compact">
+            <h2>BT Migration Rules</h2>
+            <span>what carries forward</span>
+          </div>
+          <ul class="migration-list">
+            <li><strong>Keep:</strong> staged receipts, clear payment duties, multilingual market language, and lateness-aware trust.</li>
+            <li><strong>Change:</strong> replace the central PHP/API trust root with signed portable orders and deterministic local matching.</li>
+            <li><strong>Change:</strong> store settlement evidence as verifiable receipts instead of account-state rows held by one exchange operator.</li>
+            <li><strong>Block:</strong> no hosted-wallet or custodial balance claims unless an audited adapter exists.</li>
+          </ul>
+        </article>
+
+        <article class="legacy-panel language-panel">
+          <div class="panel-head compact">
+            <h2>Language Surface</h2>
+            <span>from translations.xlsx</span>
+          </div>
+          <p>
+            The recovered translation sheet contains language keys for English, Dutch, Lithuanian, Norwegian,
+            German, Russian, Romanian, Polish, Spanish, Portuguese, Brazilian Portuguese, and French.
+          </p>
+          <div class="language-strip" aria-label="recovered language labels">
+            <span>Market</span>
+            <span>Tutorials</span>
+            <span>Activation</span>
+            <span>Request a resend</span>
+          </div>
+        </article>
+      </section>
+    </main>
+  </body>
+</html>
