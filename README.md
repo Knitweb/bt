@@ -34,6 +34,8 @@ EUR as its display numeraire, but the repository and package identity are BT.
 - `docs/PULSE_READINESS.md` explains what is still blocking real PULSE trading.
 - `docs/DECENTRALIZED_MARKET_CORRECTNESS.md` defines the next correctness and UX targets.
 - `docs/SOVEREIGN_DISTRIBUTION.md` explains how BT survives loss of GitHub as a platform.
+- `docs/memorials/` preserves Wayback front-page memorials for Intersango, Cryptsy,
+  and Mt. Gox as design warnings against custodial exchange failure modes.
 - `data/dex_top100_2026-06-21.json` stores the generated top-100 matrix.
 
 ## Website
