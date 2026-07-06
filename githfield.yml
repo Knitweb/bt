@@ -1,0 +1,11 @@
+# githfield.yml — links this repo's docs & backlog into githfield
+field:   bt
+name:    EURBT
+accent:  "#4aa3a3"
+summary: EURBT Python P2P DEX prototype + top-100 DEX research
+homepage: https://knitweb.art
+project:  https://github.com/orgs/Knitweb/projects/5
+backlog:
+  labels: []
+  group_by: ""
+docs: []
