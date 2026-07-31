@@ -14,6 +14,7 @@ from .models import BUY, SELL, Asset, Order, Pair, SignedOrder
 from .p2p import Envelope
 from .readiness import REAL_FUNDS, SIGNED_DRY_RUN
 from .trust import Attestation, SignedAttestation
+from .bluetooth import SignedMessage
 
 
 def build_demo() -> dict[str, object]:
@@ -167,12 +168,18 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("demo", help="run a local signed-order DEX demo")
     sub.add_parser("pulse-demo", help="run a Knitweb PULSE signed-order safety demo")
+    sub.add_parser("bluetooth-demo", help="emit a signed BT Bluetooth capability record")
     args = parser.parse_args(argv)
     if args.command == "demo":
         print(json.dumps(build_demo(), indent=2, sort_keys=True))
         return 0
     if args.command == "pulse-demo":
         print(json.dumps(build_pulse_demo(), indent=2, sort_keys=True))
+        return 0
+    if args.command == "bluetooth-demo":
+        key = Keypair.generate()
+        message = SignedMessage.sign("capability", {"features": ["artifact-v1", "vank-local-market-v1"]}, key, created_at=1_750_000_000, nonce="demo")
+        print(json.dumps(message.to_dict(), indent=2, sort_keys=True))
         return 0
     parser.print_help()
     return 0

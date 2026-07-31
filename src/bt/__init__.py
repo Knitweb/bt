@@ -1,4 +1,8 @@
-"""BT DEX protocol core."""
+"""BT Bluetooth P2P protocol, with legacy DEX compatibility exports."""
+
+from .artifacts import ArtifactManifest, INTEGER, IEEE754_PAYLOAD, VFLOAT, payload_cid
+from .bluetooth import Capability, MessageStore, SignedMessage, bluetooth_peer_id
+from .beacon import MarketBeacon, Presence, LocalOffer
 
 from .actors import Actor, ActorRegistry
 from .basket import (
@@ -24,6 +28,7 @@ from .trust import Attestation, SignedAttestation, TrustBook
 
 __all__ = [
     "Asset",
+    "ArtifactManifest",
     "AssetProfile",
     "Actor",
     "ActorRegistry",
@@ -35,8 +40,15 @@ __all__ = [
     "DexReadinessReport",
     "Envelope",
     "BtMarket",
+    "Capability",
     "KnowledgeClaim",
     "Keypair",
+    "INTEGER",
+    "IEEE754_PAYLOAD",
+    "MessageStore",
+    "MarketBeacon",
+    "Presence",
+    "LocalOffer",
     "Order",
     "Pair",
     "PeerStore",
@@ -49,14 +61,18 @@ __all__ = [
     "SignedKnowledgeClaim",
     "SignedTransfer",
     "SignedOrder",
+    "SignedMessage",
     "Trade",
     "Transfer",
     "TrustBook",
     "VBankWeightPoint",
+    "VFLOAT",
     "assess_pair_readiness",
     "default_vbank_weight_series",
     "derive_weights_from_vbank_series",
     "bt_genesis_spec",
+    "bluetooth_peer_id",
+    "payload_cid",
     "plan_settlement",
     "receive_transfer",
 ]
