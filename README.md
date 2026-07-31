@@ -1,7 +1,12 @@
-# BT
+# BT — Bluetooth Knit Transport
 
-BT is a Python-first research/prototype codebase for the Knitweb basket-trust
-monetary protocol and P2P DEX.
+BT is the short-range Bluetooth P2P transport for signed Knitweb records and
+immutable artifacts. It carries records between nearby peers without assuming
+an internet relay, while preserving byte identity and signatures end to end.
+
+The historical signed-order DEX prototype remains in this repository for
+compatibility and research only. **New token-market and Base settlement work is
+owned by Vank.** BT never matches orders, stores wallet keys, or moves funds.
 The goal is a market that is as decentralized as possible while still giving users
 plain-language trust signals before they trade.
 
@@ -20,9 +25,47 @@ infrastructure. BT therefore uses:
 - settlement plans that separate non-custodial crypto locks from anchor-currency
   payment proofs.
 
-The code does not move real funds yet. It is the protocol core and test harness for
-building toward a serverless, dynamically anchored DEX. The first seed basket uses
-EUR as its display numeraire, but the repository and package identity are BT.
+BT's active protocol is `bt.bluetooth.v1`: capability advertisements, inventory,
+want/record exchange and payload chunks are signed, replay-safe messages. The
+optional `bt[ble]` extra supplies Linux BLE scanning; a BlueZ GATT backend is
+required by node operators for real peripheral serving.
+
+## Local Market Beacon
+
+`bt.market-beacon.v1` is an IRC-shaped discovery protocol for nearby AR
+participants. A local beacon accepts only signed, short-lived records for
+`#near/<zone-cid-fragment>`, `#market/PLS`, and `#game/<game>`. The zone CID is
+an explicit opt-in label; no GPS coordinate is part of the protocol. Presence
+expires after 90 seconds and offer metadata after 15 minutes. A DM is a consent
+handoff (`dm-invite` → `dm-accept` → opaque `dm-ciphertext`), not public chat.
+
+The browser client is a Web Bluetooth central and therefore needs a nearby
+BlueZ/GATT market-beacon peripheral; it cannot advertise a browser tab as a
+BLE peripheral. The beacon stores no keys, no custody balances and does not
+match or settle a trade. Vank owns the local PLS price quote and any later
+settlement workflow.
+
+## Gither verification and memory intake
+
+BT can be used without Gither, but a node that wants durable, provenance-bound
+memory exports BT records to Gither. Gither independently verifies the BT v1
+Ed25519 envelope, stores a `bt.signed-message.v1` record in its local CAS and
+can then project the record into its PostgreSQL, graph and vector adapters.
+For an artifact it verifies both the SHA-256 payload CID and byte length before
+storing metadata separately from the raw bytes.
+
+```bash
+bt bluetooth-demo > /tmp/bt-message.json
+gither import-bt-message --record /tmp/bt-message.json --cas .gither/bt-memory
+```
+
+This is an audit/memory path only. It never turns a BT sighting into a trade,
+wallet action, reputation fact or Pulse settlement. A later Pulse anchor still
+requires a valid Gither-signed receipt bound to the applicable index root.
+
+Numeric data travels as a signed manifest plus immutable bytes. Integer and
+Vank fixed-point (`vfloat`) data are canonical-safe; raw IEEE-754 files may be
+carried only as payload bytes with explicit schema and encoding metadata.
 
 ## Research
 
@@ -62,6 +105,12 @@ bt pulse-demo
 python scripts/make_source_bundle.py
 git bundle verify dist/bt-<commit>.bundle
 ```
+
+## Legacy DEX position
+
+The modules under `src/bt/` still expose the former DEX API and tests so existing
+research artifacts remain reproducible. They are not the active market roadmap.
+Vank is the sole owner of verified token listings, matching and Base settlement.
 
 ## Design Position
 

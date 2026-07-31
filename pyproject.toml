@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "bt"
 version = "0.1.0"
-description = "A Python-first trusted, serverless-leaning P2P DEX and knowledge-weighted basket prototype."
+description = "Short-range Bluetooth P2P transport for signed Knitweb records and immutable artifacts."
 requires-python = ">=3.12"
 readme = "README.md"
 license = { text = "Proprietary" }
@@ -14,11 +14,17 @@ dependencies = [
   "cryptography>=48.0.1",
 ]
 
+[project.optional-dependencies]
+ble = ["bleak>=0.22"]
+
 [project.scripts]
 bt = "bt.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+bt = ["web/*.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
