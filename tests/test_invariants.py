@@ -378,19 +378,17 @@ def test_i6_verify_with_registry_rejects_non_dao_and_tampered_specs(auditor, buy
     assert not dao_spec.verify(registry)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "SignedBasketSpec.verify() defaults to registry=None and then only checks the signature, so a "
-        "person-signed spec verifies; FORMAL_SPEC proof obligation: no non-DAO basket spec can pass verification."
-    ),
-)
 def test_i6_verify_without_registry_must_not_pass_a_non_dao_spec(auditor, buyer):
     body = _spec(buyer, _full_components(auditor))
     person_spec = SignedBasketSpec(body, buyer.public_hex, buyer.sign(canonical_bytes(body)))
 
     assert not person_spec.verify()
+    # Fail closed: without a registry nothing can show the signer is the DAO, so even a
+    # DAO-signed spec is not accepted; callers must pass the actor registry.
+    dao = Keypair.generate()
+    dao_spec = SignedBasketSpec.sign(_spec(dao, _full_components(auditor)), dao, _registry_with_dao(dao))
+    assert not dao_spec.verify()
+    assert dao_spec.verify(_registry_with_dao(dao))
 
 
 # --- I7: deterministic replay (see also test_basket_properties.py) -----------------------

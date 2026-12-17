@@ -217,15 +217,6 @@ def test_order_path_accepts_person_owner_linked_agent_and_dao(pair, buyer, actor
     assert [entry.order_id for entry in market.orderbook.open_orders()] == [order.order_id]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "BtMarket.ingest_envelope stores the envelope in peer_store before submit_order's actor check, "
-        "so a rejected order stays stored and is deduplicated (returns False) when the same envelope is "
-        "re-sent after the actor registers: the order is silently dropped for good."
-    ),
-)
 def test_rejected_envelope_is_not_stored_and_can_be_retried_after_actor_registers(pair, buyer):
     market = BtMarket(pair)
     order = SignedOrder.sign(make_order(buyer, pair, nonce="late-actor"), buyer)
@@ -238,3 +229,71 @@ def test_rejected_envelope_is_not_stored_and_can_be_retried_after_actor_register
     market.register_actor(Actor("person:buyer", PERSON, buyer.peer_id, identified=True))
     assert market.ingest_envelope(envelope, now=101)
     assert [entry.order_id for entry in market.orderbook.open_orders()] == [order.order_id]
+
+
+def test_duplicate_envelope_is_ignored_once_accepted(pair, buyer):
+    market = BtMarket(pair)
+    market.register_actor(Actor("person:buyer", PERSON, buyer.peer_id, identified=True))
+    order = SignedOrder.sign(make_order(buyer, pair, nonce="dup"), buyer)
+    envelope = Envelope.sign("order", order.to_dict(), buyer, created_at=order.order.created_at, nonce="dup")
+
+    assert market.ingest_envelope(envelope, now=101)
+    assert not market.ingest_envelope(envelope, now=101)
+    assert market.peer_store.messages("order") == [envelope]
+    assert [entry.order_id for entry in market.orderbook.open_orders()] == [order.order_id]
+
+
+def test_envelope_with_expired_order_or_invalid_inner_signature_is_not_stored(pair, buyer):
+    market = BtMarket(pair)
+    market.register_actor(Actor("person:buyer", PERSON, buyer.peer_id, identified=True))
+    order = SignedOrder.sign(make_order(buyer, pair, nonce="stale"), buyer)
+    expired = Envelope.sign("order", order.to_dict(), buyer, created_at=order.order.created_at, nonce="stale")
+    forged_payload = order.to_dict()
+    forged_payload["signature"] = forged_payload["signature"][:-1] + ("0" if forged_payload["signature"][-1] != "0" else "1")
+    forged = Envelope.sign("order", forged_payload, buyer, created_at=order.order.created_at, nonce="forged")
+
+    with pytest.raises(ValueError, match="expired"):
+        market.ingest_envelope(expired, now=order.order.expires_at)
+    with pytest.raises(ValueError, match="order signature is invalid"):
+        market.ingest_envelope(forged, now=101)
+
+    assert market.peer_store.messages() == []
+    assert market.orderbook.open_orders() == []
+    # The same expired envelope is still refused with its real reason, not silently deduplicated.
+    with pytest.raises(ValueError, match="expired"):
+        market.ingest_envelope(expired, now=order.order.expires_at)
+
+
+def test_envelope_with_invalid_signature_is_refused_and_not_stored(pair, buyer, seller):
+    market = BtMarket(pair)
+    market.register_actor(Actor("person:buyer", PERSON, buyer.peer_id, identified=True))
+    order = SignedOrder.sign(make_order(buyer, pair, nonce="bad-env"), buyer)
+    envelope = Envelope.sign("order", order.to_dict(), buyer, created_at=order.order.created_at, nonce="bad-env")
+    unsigned_edit = {key: value for key, value in envelope.to_dict().items() if key != "envelope_id"}
+    tampered = Envelope.from_dict({**unsigned_edit, "nonce": "other"})
+
+    with pytest.raises(ValueError, match="envelope signature is invalid"):
+        market.ingest_envelope(tampered, now=101)
+    assert market.peer_store.messages() == []
+
+
+def test_rejected_attestation_envelope_is_not_stored(pair, buyer, auditor):
+    market = BtMarket(pair)
+    attestation = Attestation(
+        issuer=auditor.peer_id,
+        subject=buyer.peer_id,
+        kind="settlement_history",
+        score_delta=50,
+        issued_at=100,
+        expires_at=200,
+        evidence="demo://expired",
+        note="demo",
+    )
+    envelope = Envelope.sign("attestation", SignedAttestation.sign(attestation, auditor).to_dict(), auditor, created_at=100, nonce="att")
+
+    with pytest.raises(ValueError, match="expired"):
+        market.ingest_envelope(envelope, now=200)
+    assert market.peer_store.messages() == []
+    assert market.trust_book.score(buyer.peer_id, now=150) == 0
+    assert market.ingest_envelope(envelope, now=150)  # still acceptable while the attestation is live
+    assert market.trust_book.score(buyer.peer_id, now=150) == 50

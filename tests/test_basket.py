@@ -16,9 +16,11 @@ from bt.basket import (
     SignedBasketSpec,
     SignedKnowledgeClaim,
     VBankWeightPoint,
+    claim_rejection_reason,
     component_from_claim,
     derive_weights_from_vbank_series,
     bt_genesis_spec,
+    select_active_claims,
 )
 from bt.canonical import canonical_bytes
 from bt.money import BT_SCALE
@@ -387,3 +389,125 @@ def test_claim_expiry_boundary_is_exclusive(auditor):
     for now in (200, 201):
         with pytest.raises(ValueError, match="expired"):
             component_from_claim(signed, component_id="dead", label="dead", weight_ppm=250_000, now=now)
+
+
+def components_from_selection(selection, now: int = 120) -> list[BasketComponent]:
+    return [
+        component_from_claim(
+            signed,
+            component_id=f"sel:{signed.claim.claim_type}",
+            label=signed.claim.claim_type,
+            weight_ppm=250_000,
+            now=now,
+        )
+        for signed in selection.active
+    ]
+
+
+def test_select_active_claims_keeps_active_valid_claims_and_reports_a_complete_basket(auditor):
+    claims = tuple(claim(auditor, claim_type) for claim_type in (CURRENCY_ANCHOR, FIAT_TRADE, CRYPTO_TRADE, COMMODITY))
+
+    selection = select_active_claims(claims, now=120)
+
+    assert selection.active == claims
+    assert selection.dropped == ()
+    assert selection.complete
+    assert selection.missing_component_types == frozenset()
+    assert basket_from_components(auditor, components_from_selection(selection)).target_index_atoms() == BT_SCALE
+
+
+def test_select_active_claims_drops_expired_claim_and_reports_basket_incomplete(auditor):
+    def commodity_claim(observed_at: int, expires_at: int, source: str) -> SignedKnowledgeClaim:
+        return SignedKnowledgeClaim.sign(
+            KnowledgeClaim(
+                issuer=auditor.peer_id,
+                subject=COMMODITY,
+                claim_type=COMMODITY,
+                value_atoms=BT_SCALE,
+                confidence_ppm=1_000_000,
+                observed_at=observed_at,
+                expires_at=expires_at,
+                source=source,
+                note="commodity",
+            ),
+            auditor,
+        )
+
+    expired = commodity_claim(100, 110, "test://expired")
+    others = [claim(auditor, claim_type) for claim_type in (CURRENCY_ANCHOR, FIAT_TRADE, CRYPTO_TRADE)]
+
+    selection = select_active_claims([*others, expired], now=120)
+
+    assert [signed.claim.claim_type for signed in selection.active] == [CURRENCY_ANCHOR, FIAT_TRADE, CRYPTO_TRADE]
+    assert selection.dropped == ((expired, "knowledge claim is expired"),)
+    assert not selection.complete
+    assert selection.missing_component_types == {COMMODITY}
+    with pytest.raises(ValueError, match="missing required component type.*commodity"):
+        basket_from_components(auditor, components_from_selection(selection))
+
+    # An active valid claim in place of the expired one restores the component.
+    replacement = commodity_claim(100, 300, "test://replacement")
+    restored = select_active_claims([*others, expired, replacement], now=120)
+    assert restored.complete
+    assert restored.dropped == ((expired, "knowledge claim is expired"),)
+    assert basket_from_components(auditor, components_from_selection(restored)).target_index_atoms() == BT_SCALE
+
+
+def test_select_active_claims_drops_tampered_claim_and_target_excludes_it(auditor):
+    inflated = SignedKnowledgeClaim.sign(
+        KnowledgeClaim(
+            issuer=auditor.peer_id,
+            subject=COMMODITY,
+            claim_type=COMMODITY,
+            value_atoms=BT_SCALE * 10,
+            confidence_ppm=1_000_000,
+            observed_at=100,
+            expires_at=200,
+            source="test://inflated",
+            note="value later edited",
+        ),
+        auditor,
+    )
+    tampered = dataclasses.replace(inflated, claim=dataclasses.replace(inflated.claim, value_atoms=BT_SCALE * 99))
+    honest = [claim(auditor, claim_type) for claim_type in (CURRENCY_ANCHOR, FIAT_TRADE, CRYPTO_TRADE, COMMODITY)]
+
+    selection = select_active_claims([*honest, tampered], now=120)
+
+    assert selection.dropped == ((tampered, "knowledge claim signature is invalid"),)
+    assert selection.complete
+    spec = basket_from_components(auditor, components_from_selection(selection))
+    assert spec.target_index_atoms() == BT_SCALE  # the tampered 99x value does not move the target
+    assert tampered.claim_id not in {claim_id for item in spec.components for claim_id in item.claim_ids}
+
+
+def test_select_active_claims_reports_incomplete_when_only_claim_is_tampered(auditor):
+    others = [claim(auditor, claim_type) for claim_type in (CURRENCY_ANCHOR, FIAT_TRADE, CRYPTO_TRADE)]
+    only = claim(auditor, COMMODITY)
+    tampered = dataclasses.replace(only, signature=flip_last_hex_digit(only.signature))
+
+    selection = select_active_claims([*others, tampered], now=120)
+
+    assert selection.missing_component_types == {COMMODITY}
+    assert not selection.complete
+    assert selection.dropped == ((tampered, "knowledge claim signature is invalid"),)
+
+
+def test_select_active_claims_treats_malformed_signature_material_as_invalid(auditor):
+    signed = claim(auditor, COMMODITY)
+    garbage_signature = dataclasses.replace(signed, signature="not-hex")
+    garbage_key = dataclasses.replace(signed, public_key="zz")
+
+    selection = select_active_claims([garbage_signature, garbage_key], now=120)
+
+    assert selection.active == ()
+    assert [reason for _, reason in selection.dropped] == ["knowledge claim signature is invalid"] * 2
+    assert claim_rejection_reason(signed, 120) is None
+    assert claim_rejection_reason(signed, 200) == "knowledge claim is expired"
+
+
+def test_select_active_claims_reports_invalid_signature_before_expiry(auditor):
+    signed = claim(auditor, COMMODITY)
+    tampered_and_expired = dataclasses.replace(signed, signature=flip_last_hex_digit(signed.signature))
+
+    assert claim_rejection_reason(tampered_and_expired, now=999) == "knowledge claim signature is invalid"
+    assert select_active_claims([], now=120).missing_component_types == {CURRENCY_ANCHOR, FIAT_TRADE, CRYPTO_TRADE, COMMODITY}
