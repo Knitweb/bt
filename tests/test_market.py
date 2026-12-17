@@ -131,3 +131,110 @@ def test_ingest_rejects_attestation_sender_issuer_mismatch(pair, buyer, seller, 
         market.ingest_envelope(forged, now=now)
     # The forged attestation never reached the trust book: subject score is unchanged (0).
     assert market.trust_book.score(buyer.peer_id, now=now) == 0
+
+
+def _owner_less_agent(peer_id: str) -> Actor:
+    return Actor("agent:orphan", AGENT, peer_id, owner_person_id="", identified=True)
+
+
+def _unidentified_person(peer_id: str) -> Actor:
+    return Actor("person:anon", PERSON, peer_id, identified=False)
+
+
+def _unidentified_owned_agent(peer_id: str) -> Actor:
+    return Actor("agent:unvetted", AGENT, peer_id, owner_person_id="person:owner", identified=False)
+
+
+def _unidentified_dao(peer_id: str) -> Actor:
+    return Actor("dao:unvetted", VOTEBANK_DAO, peer_id, identified=False)
+
+
+@pytest.mark.parametrize(
+    ("actor_factory", "reason"),
+    [
+        (None, "not registered"),
+        (_owner_less_agent, "not authorised"),
+        (_unidentified_person, "not authorised"),
+        (_unidentified_owned_agent, "not authorised"),
+        (_unidentified_dao, "not authorised"),
+    ],
+    ids=["unregistered-key", "owner-less-agent", "unidentified-person", "unidentified-owned-agent", "unidentified-dao"],
+)
+def test_order_path_rejects_unauthorised_actors_with_explicit_reason(pair, buyer, actor_factory, reason):
+    market = BtMarket(pair)
+    if actor_factory is not None:
+        market.register_actor(actor_factory(buyer.peer_id))
+    order = SignedOrder.sign(make_order(buyer, pair, nonce="sybil"), buyer)
+
+    assert order.verify()  # the signature is fine; only the actor gate can stop it
+    with pytest.raises(ValueError, match=reason):
+        market.submit_order(order)
+    assert market.orderbook.open_orders() == []
+
+
+def test_order_path_rejects_owner_less_agent_before_the_order_reaches_the_book(pair, buyer, seller):
+    market = BtMarket(pair)
+    market.register_actor(_owner_less_agent(buyer.peer_id))
+    market.register_actor(Actor("person:seller", PERSON, seller.peer_id, identified=True))
+    buy = SignedOrder.sign(make_order(buyer, pair, price="100", quantity="1", nonce="orphan-buy"), buyer)
+    sell = SignedOrder.sign(make_order(seller, pair, side=SELL, price="99", quantity="1", nonce="sell"), seller)
+
+    with pytest.raises(ValueError, match="not authorised"):
+        market.submit_order(buy)
+    market.submit_order(sell)
+
+    # The owner-less agent's crossing order never rests in the book, so nothing can match it.
+    assert [entry.order_id for entry in market.orderbook.open_orders()] == [sell.order_id]
+    assert market.match(now=103) == []
+
+
+def test_order_path_rejects_owner_less_agent_order_relayed_through_an_envelope(pair, buyer):
+    market = BtMarket(pair)
+    market.register_actor(_owner_less_agent(buyer.peer_id))
+    order = SignedOrder.sign(make_order(buyer, pair, nonce="orphan-env"), buyer)
+    envelope = Envelope.sign("order", order.to_dict(), buyer, created_at=order.order.created_at, nonce="orphan-env")
+
+    with pytest.raises(ValueError, match="not authorised"):
+        market.ingest_envelope(envelope, now=101)
+    assert market.orderbook.open_orders() == []
+
+
+@pytest.mark.parametrize(
+    "actor_factory",
+    [
+        lambda peer_id: Actor("person:ok", PERSON, peer_id, identified=True),
+        lambda peer_id: Actor("agent:ok", AGENT, peer_id, owner_person_id="person:owner", identified=True),
+        lambda peer_id: Actor("dao:vbank", VOTEBANK_DAO, peer_id, identified=True),
+    ],
+    ids=["identified-person", "owner-linked-agent", "votebank-dao"],
+)
+def test_order_path_accepts_person_owner_linked_agent_and_dao(pair, buyer, actor_factory):
+    market = BtMarket(pair)
+    market.register_actor(actor_factory(buyer.peer_id))
+    order = SignedOrder.sign(make_order(buyer, pair, nonce="ok"), buyer)
+
+    assert market.submit_order(order) == order.order_id
+    assert [entry.order_id for entry in market.orderbook.open_orders()] == [order.order_id]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "BtMarket.ingest_envelope stores the envelope in peer_store before submit_order's actor check, "
+        "so a rejected order stays stored and is deduplicated (returns False) when the same envelope is "
+        "re-sent after the actor registers: the order is silently dropped for good."
+    ),
+)
+def test_rejected_envelope_is_not_stored_and_can_be_retried_after_actor_registers(pair, buyer):
+    market = BtMarket(pair)
+    order = SignedOrder.sign(make_order(buyer, pair, nonce="late-actor"), buyer)
+    envelope = Envelope.sign("order", order.to_dict(), buyer, created_at=order.order.created_at, nonce="late-actor")
+
+    with pytest.raises(ValueError, match="not registered"):
+        market.ingest_envelope(envelope, now=101)
+    assert market.peer_store.messages() == []  # a rejected order must not be recorded as seen
+
+    market.register_actor(Actor("person:buyer", PERSON, buyer.peer_id, identified=True))
+    assert market.ingest_envelope(envelope, now=101)
+    assert [entry.order_id for entry in market.orderbook.open_orders()] == [order.order_id]
