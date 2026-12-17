@@ -9,6 +9,7 @@ The basket is integer-first:
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -404,12 +405,16 @@ class SignedBasketSpec:
         return self.spec.spec_id
 
     def verify(self, registry: ActorRegistry | None = None) -> bool:
+        # Fail closed: only the VoteBank DAO may publish a basket spec (FORMAL_SPEC I6),
+        # and whether a key belongs to the DAO is only known from an actor registry. A
+        # valid signature alone proves nothing about the signer's authority.
+        if registry is None:
+            return False
         if peer_id(self.public_key) != self.spec.created_by:
             return False
-        if registry is not None:
-            actor = registry.get(self.spec.created_by)
-            if actor is None or actor.actor_type != VOTEBANK_DAO or not actor.can_transact:
-                return False
+        actor = registry.get(self.spec.created_by)
+        if actor is None or actor.actor_type != VOTEBANK_DAO or not actor.can_transact:
+            return False
         return verify(self.public_key, canonical_bytes(self.spec), self.signature)
 
     def to_dict(self) -> dict[str, Any]:
@@ -421,6 +426,56 @@ class SignedBasketSpec:
         }
 
 
+def claim_rejection_reason(signed_claim: SignedKnowledgeClaim, now: int) -> str | None:
+    """Why a claim may not back a component at ``now``, or None when it is active and validly signed."""
+
+    try:
+        signature_ok = signed_claim.verify()
+    except (ValueError, TypeError):  # malformed hex or key material is an invalid signature
+        signature_ok = False
+    if not signature_ok:
+        return "knowledge claim signature is invalid"
+    if signed_claim.claim.expires_at <= now:
+        return "knowledge claim is expired"
+    return None
+
+
+@dataclass(frozen=True)
+class ClaimSelection:
+    """Result of filtering knowledge claims for use at one evaluation time."""
+
+    active: tuple[SignedKnowledgeClaim, ...]
+    dropped: tuple[tuple[SignedKnowledgeClaim, str], ...]
+
+    @property
+    def missing_component_types(self) -> frozenset[str]:
+        """Required component types with no active, validly signed claim behind them."""
+
+        return frozenset(REQUIRED_COMPONENTS - {signed.claim.claim_type for signed in self.active})
+
+    @property
+    def complete(self) -> bool:
+        return not self.missing_component_types
+
+
+def select_active_claims(claims: Iterable[SignedKnowledgeClaim], *, now: int) -> ClaimSelection:
+    """Drop expired and invalidly signed claims; report which required types are left uncovered.
+
+    Only ``active`` claims may back a basket component (FORMAL_SPEC I5). A basket
+    built from the selection is incomplete while ``missing_component_types`` is not empty.
+    """
+
+    active: list[SignedKnowledgeClaim] = []
+    dropped: list[tuple[SignedKnowledgeClaim, str]] = []
+    for signed in claims:
+        reason = claim_rejection_reason(signed, now)
+        if reason is None:
+            active.append(signed)
+        else:
+            dropped.append((signed, reason))
+    return ClaimSelection(active=tuple(active), dropped=tuple(dropped))
+
+
 def component_from_claim(
     signed_claim: SignedKnowledgeClaim,
     *,
@@ -429,10 +484,9 @@ def component_from_claim(
     weight_ppm: int,
     now: int,
 ) -> BasketComponent:
-    if not signed_claim.verify():
-        raise ValueError("knowledge claim signature is invalid")
-    if signed_claim.claim.expires_at <= now:
-        raise ValueError("knowledge claim is expired")
+    reason = claim_rejection_reason(signed_claim, now)
+    if reason is not None:
+        raise ValueError(reason)
     # Confidence reduces usable weight unless the DAO explicitly supplies a fresher
     # higher-confidence claim. This prevents weak claims from fully steering the basket.
     effective_weight = (weight_ppm * signed_claim.claim.confidence_ppm) // WEIGHT_SCALE

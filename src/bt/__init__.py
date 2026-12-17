@@ -8,6 +8,7 @@ from .actors import Actor, ActorRegistry
 from .basket import (
     BasketComponent,
     BasketSpec,
+    ClaimSelection,
     KnowledgeClaim,
     SignedBasketSpec,
     SignedKnowledgeClaim,
@@ -15,6 +16,7 @@ from .basket import (
     default_vbank_weight_series,
     derive_weights_from_vbank_series,
     bt_genesis_spec,
+    select_active_claims,
 )
 from .chains import BT_ON_KNITWEB, PULSE, AssetProfile, ChainProfile
 from .keys import Keypair
@@ -37,6 +39,7 @@ __all__ = [
     "BasketComponent",
     "BasketSpec",
     "ChainProfile",
+    "ClaimSelection",
     "DexReadinessReport",
     "Envelope",
     "BtMarket",
@@ -75,4 +78,5 @@ __all__ = [
     "payload_cid",
     "plan_settlement",
     "receive_transfer",
+    "select_active_claims",
 ]

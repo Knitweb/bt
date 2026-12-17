@@ -124,6 +124,9 @@ class PeerStore:
         self._messages[envelope.envelope_id] = envelope
         return True
 
+    def __contains__(self, envelope_id: object) -> bool:
+        return envelope_id in self._messages
+
     def messages(self, message_type: str | None = None) -> list[Envelope]:
         values = self._messages.values()
         if message_type is not None:

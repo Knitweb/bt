@@ -61,13 +61,19 @@ class BtMarket:
         return self.trust_book.add(signed_attestation, now=now)
 
     def ingest_envelope(self, envelope: Envelope, now: int | None = None) -> bool:
+        # Verify and de-duplicate first; nothing is recorded yet.
+        if not envelope.verify():
+            raise ValueError("envelope signature is invalid")
+        if envelope.envelope_id in self.peer_store:
+            return False
+
         # SECURITY: bind the envelope sender to the inner payload's authority.
-        # peer_store.ingest verifies the envelope signature (→ sender) and the
-        # inner order/attestation signature is verified downstream, but without
-        # this check peer X could relay peer Y's validly-signed order/attestation
-        # in an envelope X signed: both signatures verify, yet the message would be
-        # recorded and reputation-/attribution-keyed to the wrong peer (sender X,
-        # author Y). Reject the mismatch before it ever enters the peer store.
+        # The envelope signature (→ sender) and the inner order/attestation signature
+        # are verified independently, but without this check peer X could relay peer
+        # Y's validly-signed order/attestation in an envelope X signed: both signatures
+        # verify, yet the message would be recorded and reputation-/attribution-keyed
+        # to the wrong peer (sender X, author Y). Reject the mismatch before it ever
+        # enters the peer store.
         parsed: SignedOrder | SignedAttestation | None = None
         if envelope.message_type == "order":
             parsed = SignedOrder.from_dict(envelope.payload)
@@ -78,13 +84,15 @@ class BtMarket:
             if envelope.sender != parsed.attestation.issuer:
                 raise ValueError("envelope sender does not match attestation issuer")
 
-        inserted = self.peer_store.ingest(envelope)
-        if not inserted:
-            return False
+        # Authorise and validate (actor registry, pair, expiry, inner signature) BEFORE
+        # the envelope is recorded. A rejected message must not be kept in the peer
+        # store: the store de-duplicates by envelope id, so a recorded-but-rejected
+        # order could never be accepted once its actor registers.
         if isinstance(parsed, SignedOrder):
             self.submit_order(parsed, now=now)
         elif isinstance(parsed, SignedAttestation):
             self.submit_attestation(parsed, now=now)
+        self.peer_store.ingest(envelope, verify_signature=False)  # verified above
         return True
 
     def match(self, now: int | None = None) -> list[Trade]:
