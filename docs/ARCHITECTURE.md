@@ -88,6 +88,44 @@ The target architecture avoids privileged hosts:
 - settlement plans are signed artifacts that any adapter can inspect;
 - relays may exist, but they are replaceable caches, not authorities.
 
+## Bluetooth Wire Format (frozen)
+
+`SignedMessage` in `src/bt/bluetooth.py` is the active transport record. The
+`bt.bluetooth.v1` wire format below is frozen: `tests/test_bluetooth.py` pins a
+golden frame, so any byte change fails CI.
+
+- **Record**: one JSON object with the keys `created_at`, `message_id`,
+  `message_type`, `nonce`, `payload`, `protocol`, `public_key`, `sender` and
+  `signature`. A receiver may get it without `message_id`, but if the key is present
+  it must match. Unknown keys are rejected.
+- **Types**: `created_at` is integer seconds, `payload` is an object and the rest are
+  strings. `public_key` is 64 and `signature` 128 lowercase hex characters.
+- **Signed content**: the six keys `created_at`, `message_type`, `nonce`, `payload`,
+  `protocol` and `sender`, as canonical JSON (`canonical_bytes`: sorted keys, no
+  whitespace, ASCII escapes, UTF-8). The Ed25519 signature covers exactly these bytes.
+- **Sender**: `bt:` plus the first 32 hex characters of SHA-256 over the raw 32-byte
+  public key. `verify()` fails if the sender does not match the public key.
+- **Message ID**: `record_id("btmsg", unsigned_dict())`, which is `btmsg_` plus the
+  first 32 hex characters of SHA-256 over the signed content. It is identical on
+  every node.
+- **Frame**: `frame()` is the canonical JSON of the whole record. These are the bytes
+  sent over BLE or a Pulse relay.
+- **Version**: the signed `protocol` value `bt.bluetooth.v<N>` is the schema
+  version. A node interprets only the versions it supports (v1). If a message has
+  a newer N and a valid envelope signature, the node stores it and relays it
+  byte-for-byte, but never interprets it: `verify()` is False, `MessageStore.ingest`
+  returns False and the message is listed in `relay_inventory()`. Any other
+  `protocol` value is rejected. A newer version may add message types and payload
+  schemas. It must keep the keys, types, canonical JSON, signature, sender and ID
+  rules above, so that older nodes can still relay it.
+- **Ingest limits**: `MessageStore` returns False for an exact duplicate (same
+  message ID). It rejects a new message that reuses a nonce this sender used
+  recently. It caps each sender at `rate_limit` messages per `rate_window` seconds
+  (default 60 per 60 s). Per-sender state is bounded: at most `nonce_capacity`
+  nonces per sender and `max_peers` senders, and the least recently seen sender is
+  evicted first. Duplicates use no quota. A rate-limited message is not remembered,
+  so the sender can send it again in a later window.
+
 ## Non-Goals For This First Version
 
 - No real BT token issuance.
