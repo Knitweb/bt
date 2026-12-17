@@ -7,10 +7,14 @@ desktop nodes use the exact same framed message contract.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import json
+import os
 import re
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Protocol
 
 from .canonical import canonical_bytes, record_id
@@ -174,34 +178,56 @@ class MessageStore:
     Per-sender state is bounded: each sender has a fixed-window message counter
     (``rate_limit`` messages per ``rate_window`` seconds) and its last
     ``nonce_capacity`` nonces. At most ``max_peers`` senders are tracked, and the
-    least recently seen sender is evicted first. Eviction forgets only nonces and
-    counters; exact replays are still caught by message-ID deduplication.
+    sender whose last accepted message is oldest is evicted first. Eviction
+    forgets only nonces and counters; exact replays are still caught by
+    message-ID deduplication.
+
+    With ``log_path`` every accepted message is appended, before it is stored,
+    as one line holding its exact ``frame()`` bytes. A new store on the same
+    path replays the log in order and rebuilds the same inventories and nonce
+    caches; rate counters start empty. ``fsync`` makes each append durable
+    before ``ingest`` returns.
+
+    A relay-only message (a newer schema version) expires ``relay_ttl`` seconds
+    after its signed ``created_at``, measured with ``now`` or the injected
+    clock. Expired relays leave ``relay_inventory``, ``get`` and, on
+    ``compact``, the log. Messages this node can interpret never expire.
     """
 
     def __init__(
         self, *, rate_limit: int = 60, rate_window: int = 60, nonce_capacity: int = 256,
         max_peers: int = 256, clock: Callable[[], int] | None = None,
+        relay_ttl: int = 86_400, log_path: str | os.PathLike[str] | None = None, fsync: bool = True,
     ) -> None:
-        for name, value in (("rate_limit", rate_limit), ("rate_window", rate_window), ("nonce_capacity", nonce_capacity), ("max_peers", max_peers)):
+        for name, value in (
+            ("rate_limit", rate_limit), ("rate_window", rate_window), ("nonce_capacity", nonce_capacity),
+            ("max_peers", max_peers), ("relay_ttl", relay_ttl),
+        ):
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{name} must be a positive integer")
         self.rate_limit = rate_limit
         self.rate_window = rate_window
         self.nonce_capacity = nonce_capacity
         self.max_peers = max_peers
+        self.relay_ttl = relay_ttl
+        self.fsync = fsync
+        self.log_path = None if log_path is None else Path(log_path)
         self._clock = clock or (lambda: int(time.time()))
         self._messages: dict[str, SignedMessage] = {}
         self._relay: dict[str, SignedMessage] = {}
         self._peers: dict[str, _PeerState] = {}
+        if self.log_path is not None:
+            self._load(self.log_path)
 
     def ingest(self, message: SignedMessage, *, now: int | None = None, max_age: int = 300) -> bool:
         """Store a message; True only if it is new and this node can interpret it.
 
         A newer schema version is kept unchanged for relaying (``relay_inventory``)
-        and returns False. Duplicates return False and use no quota. A bad
-        signature, a stale message, a reused nonce or a sender over its rate
-        limit raises ValueError. A rate-limited message is not remembered, so
-        the sender can retry it in a later window.
+        and returns False. Duplicates and relays already past ``relay_ttl``
+        return False and use no quota. A bad signature, a stale message, a
+        reused nonce or a sender over its rate limit raises ValueError. A
+        rate-limited message is not remembered, so the sender can retry it in a
+        later window.
         """
         if not (message.verify() if message.supported else message.verify_signature()):
             raise ValueError("invalid BT message signature")
@@ -210,43 +236,134 @@ class MessageStore:
         message_id = message.message_id
         if message_id in self._messages or message_id in self._relay:
             return False
-        peer = self._peer(message.sender)
-        if message.nonce in peer.nonces:
+        if not message.supported and self._expired(message, now):
+            return False
+        peer = self._peers.get(message.sender)
+        if peer is not None and message.nonce in peer.nonces:
             raise ValueError("BT nonce already used by this sender")
         window = (self._clock() if now is None else now) // self.rate_window
-        if peer.window != window:
-            peer.window, peer.count = window, 0
-        if peer.count >= self.rate_limit:
+        count = peer.count if peer is not None and peer.window == window else 0
+        if count >= self.rate_limit:
             raise ValueError("BT sender rate limit exceeded")
-        peer.count += 1
-        peer.nonces[message.nonce] = None
-        if len(peer.nonces) > self.nonce_capacity:
-            del peer.nonces[next(iter(peer.nonces))]
-        if not message.supported:
-            self._relay[message_id] = message
-            return False
-        self._messages[message_id] = message
-        return True
+        self._append(message)
+        peer = self._admit(message)
+        peer.window, peer.count = window, count + 1
+        return message.supported
 
     def inventory(self) -> tuple[str, ...]:
         """IDs of accepted messages this node can interpret."""
         return tuple(sorted(self._messages))
 
-    def relay_inventory(self) -> tuple[str, ...]:
-        """IDs of newer-version messages kept only to forward unchanged."""
+    def relay_inventory(self, *, now: int | None = None) -> tuple[str, ...]:
+        """IDs of unexpired newer-version messages kept only to forward unchanged."""
+        self.expire(now=now)
         return tuple(sorted(self._relay))
 
-    def get(self, message_id: str) -> SignedMessage | None:
-        return self._messages.get(message_id) or self._relay.get(message_id)
+    def get(self, message_id: str, *, now: int | None = None) -> SignedMessage | None:
+        message = self._messages.get(message_id)
+        if message is None:
+            message = self._relay.get(message_id)
+            if message is not None and self._expired(message, now):
+                return None
+        return message
 
-    def _peer(self, sender: str) -> _PeerState:
-        state = self._peers.pop(sender, None)
-        if state is None:
-            state = _PeerState()
+    def expire(self, *, now: int | None = None) -> tuple[str, ...]:
+        """Drop relays older than ``relay_ttl`` from memory and return their IDs."""
+        dropped = tuple(sorted(key for key, message in self._relay.items() if self._expired(message, now)))
+        for message_id in dropped:
+            del self._relay[message_id]
+        return dropped
+
+    def compact(self, *, now: int | None = None) -> int:
+        """Expire relays, then atomically rewrite the log with only live lines.
+
+        Line order and bytes are kept. Returns the number of lines removed. A
+        restart after compaction no longer knows the nonces of dropped relays;
+        those relays are expired, so ``ingest`` refuses them anyway.
+        """
+        self.expire(now=now)
+        if self.log_path is None:
+            return 0
+        live = {frame(message) for message in (*self._messages.values(), *self._relay.values())}
+        lines = self.log_path.read_bytes().split(b"\n")[:-1]
+        keep: list[bytes] = []
+        for line in lines:
+            if line in live:
+                live.discard(line)
+                keep.append(line + b"\n")
+        temporary = self.log_path.with_name(self.log_path.name + ".compact")
+        with open(temporary, "wb") as log:
+            log.writelines(keep)
+            log.flush()
+            if self.fsync:
+                os.fsync(log.fileno())
+        os.replace(temporary, self.log_path)
+        self._sync_directory()
+        return len(lines) - len(keep)
+
+    def _expired(self, message: SignedMessage, now: int | None) -> bool:
+        return (self._clock() if now is None else now) - message.created_at > self.relay_ttl
+
+    def _admit(self, message: SignedMessage) -> _PeerState:
+        """Record an accepted message: its nonce, its sender's recency, the message."""
+        peer = self._peers.pop(message.sender, None)
+        if peer is None:
+            peer = _PeerState()
             if len(self._peers) >= self.max_peers:
                 del self._peers[next(iter(self._peers))]
-        self._peers[sender] = state
-        return state
+        self._peers[message.sender] = peer
+        peer.nonces[message.nonce] = None
+        if len(peer.nonces) > self.nonce_capacity:
+            del peer.nonces[next(iter(peer.nonces))]
+        (self._messages if message.supported else self._relay)[message.message_id] = message
+        return peer
+
+    def _append(self, message: SignedMessage) -> None:
+        if self.log_path is None:
+            return
+        with open(self.log_path, "ab") as log:
+            start = log.tell()
+            try:
+                log.write(frame(message) + b"\n")
+                log.flush()
+                if self.fsync:
+                    os.fsync(log.fileno())
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    log.truncate(start)
+                raise
+
+    def _load(self, path: Path) -> None:
+        """Replay the log in order; skip and cut off a torn last line."""
+        if not path.exists():
+            path.touch()
+            self._sync_directory()
+            return
+        data = path.read_bytes()
+        end = data.rfind(b"\n") + 1
+        for number, line in enumerate(data[:end].split(b"\n")[:-1], 1):
+            try:
+                message = SignedMessage.from_dict(json.loads(line))
+            except ValueError as exc:
+                raise ValueError(f"corrupt BT message log line {number}") from exc
+            valid = message.verify() if message.supported else message.verify_signature()
+            if not valid or frame(message) != line:
+                raise ValueError(f"corrupt BT message log line {number}")
+            if message.message_id not in self._messages and message.message_id not in self._relay:
+                self._admit(message)
+        if end < len(data):
+            with open(path, "r+b") as log:
+                log.truncate(end)
+                if self.fsync:
+                    os.fsync(log.fileno())
+
+    def _sync_directory(self) -> None:
+        if self.fsync and os.name == "posix" and self.log_path is not None:
+            descriptor = os.open(self.log_path.parent, os.O_RDONLY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
 
 
 def frame(message: SignedMessage) -> bytes:

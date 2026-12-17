@@ -122,9 +122,33 @@ golden frame, so any byte change fails CI.
   message ID). It rejects a new message that reuses a nonce this sender used
   recently. It caps each sender at `rate_limit` messages per `rate_window` seconds
   (default 60 per 60 s). Per-sender state is bounded: at most `nonce_capacity`
-  nonces per sender and `max_peers` senders, and the least recently seen sender is
-  evicted first. Duplicates use no quota. A rate-limited message is not remembered,
-  so the sender can send it again in a later window.
+  nonces per sender and `max_peers` senders, and the sender whose last accepted
+  message is oldest is evicted first. Duplicates use no quota. A rate-limited
+  message is not remembered, so the sender can send it again in a later window.
+
+## Bluetooth Message Log and Relay Expiry
+
+These rules sit on top of the frozen wire format and do not change it.
+
+- **Log**: with `log_path`, `MessageStore` appends every accepted message as one
+  JSONL line holding its exact `frame()` bytes, before it stores the message.
+  Duplicates and rejected messages are not logged. `fsync=True` (the default) makes
+  each append durable before `ingest` returns.
+- **Restart**: a new store on the same path replays the log in order. It rebuilds
+  the same inventories and the same nonce caches and sender order; rate counters
+  start empty. A line that is not the last and does not parse, verify or re-frame
+  to the same bytes stops the load. Bytes after the last newline are a torn append:
+  they are skipped and cut off, so the next append starts on a fresh line.
+- **Relay expiry**: a relay-only message (a newer schema version) expires
+  `relay_ttl` seconds (default one day) after its signed `created_at`, measured
+  with `now` or the injected clock, so every node with the same clock agrees. An
+  expired relay leaves `relay_inventory()` and `get()`, and `ingest` refuses it
+  again without spending quota. Messages this node can interpret never expire.
+  The `max_age` acceptance window is unchanged.
+- **Compaction**: `compact()` drops expired relays and atomically rewrites the log
+  with the remaining lines, in order and byte for byte. After a restart from a
+  compacted log the nonces of dropped relays are gone; those relays are expired,
+  so they are still refused.
 
 ## Non-Goals For This First Version
 

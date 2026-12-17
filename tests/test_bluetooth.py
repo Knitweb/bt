@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 
 import pytest
 
@@ -31,10 +32,13 @@ def _inventory(key: Keypair, index: int, *, nonce: str | None = None, created_at
     return SignedMessage.sign("inventory", {"ids": [f"sha256:{index}"]}, key, created_at=created_at, nonce=nonce or f"n{index}")
 
 
-def _future(key: Keypair, *, version: int = 2, message_type: str = "presence", payload: dict | None = None, nonce: str = "future") -> SignedMessage:
+def _future(
+    key: Keypair, *, version: int = 2, message_type: str = "presence", payload: dict | None = None,
+    nonce: str = "future", created_at: int = 100,
+) -> SignedMessage:
     """A message as a newer node would sign it."""
     unsigned = {
-        "created_at": 100, "message_type": message_type, "nonce": nonce,
+        "created_at": created_at, "message_type": message_type, "nonce": nonce,
         "payload": payload if payload is not None else {"channel": "#market/PLS", "nickname": "Alice", "zone_cid": "zone:abc"},
         "protocol": f"bt.bluetooth.v{version}", "sender": bluetooth_peer_id(key.public_hex),
     }
@@ -196,7 +200,7 @@ def test_unknown_future_version_is_relayed_unchanged_but_never_interpreted():
     assert v2.schema_version == 2 and not v2.supported
     assert not v2.verify() and v2.verify_signature()
 
-    node_a = MessageStore()
+    node_a = MessageStore(clock=lambda: 101)
     assert node_a.ingest(v2, now=101) is False
     assert node_a.inventory() == () and node_a.relay_inventory() == (v2.message_id,)
     assert node_a.ingest(v2, now=101) is False
@@ -205,7 +209,7 @@ def test_unknown_future_version_is_relayed_unchanged_but_never_interpreted():
     assert hop == frame(v2)
     received = SignedMessage.from_dict(json.loads(hop))
     assert received.verify_signature() and frame(received) == hop and received.message_id == v2.message_id
-    node_b = MessageStore()
+    node_b = MessageStore(clock=lambda: 101)
     assert node_b.ingest(received, now=101) is False and node_b.relay_inventory() == (v2.message_id,)
     with pytest.raises(ValueError):
         MarketBeacon().ingest(received, now=101)
@@ -220,3 +224,123 @@ def test_unknown_future_version_is_relayed_unchanged_but_never_interpreted():
     for bad in ("bt.bluetooth.v0", "bt.market-beacon.v1", "bt.bluetooth.v1.1", 2):
         with pytest.raises(ValueError, match="protocol"):
             SignedMessage.from_dict({**wire, "protocol": bad})
+
+
+def _state(store: MessageStore) -> tuple:
+    """Inventories, exact frames and the replay cache (sender order and nonces)."""
+    ids = store.inventory() + store.relay_inventory()
+    peers = [(sender, list(peer.nonces)) for sender, peer in store._peers.items()]
+    return store.inventory(), store.relay_inventory(), peers, {key: frame(store.get(key)) for key in ids}
+
+
+def test_message_log_restart_reproduces_inventory_and_replay_cache(tmp_path):
+    log, tick = tmp_path / "bt.jsonl", [100]
+    alice, bob, carol = Keypair.generate(), Keypair.generate(), Keypair.generate()
+
+    def open_store() -> MessageStore:
+        return MessageStore(log_path=log, clock=lambda: tick[0], max_peers=2, nonce_capacity=2, rate_limit=3)
+
+    node = open_store()
+    accepted = [_inventory(alice, 0), _inventory(bob, 1), _future(alice, nonce="r0"), _inventory(alice, 2)]
+    assert [node.ingest(message) for message in accepted] == [True, True, False, True]
+    assert not node.ingest(accepted[0])
+    with pytest.raises(ValueError, match="rate limit"):
+        node.ingest(_inventory(alice, 3))
+    with pytest.raises(ValueError, match="nonce"):
+        node.ingest(_inventory(bob, 9, nonce="n1"))
+    accepted.append(_inventory(carol, 4))
+    assert node.ingest(accepted[-1])
+    # Rejected messages are not logged and do not refresh a sender, so bob is evicted.
+    assert log.read_bytes() == b"".join(frame(message) + b"\n" for message in accepted)
+    assert list(node._peers) == [bluetooth_peer_id(alice.public_hex), bluetooth_peer_id(carol.public_hex)]
+
+    restarted = open_store()
+    assert _state(restarted) == _state(node)
+    assert all(restarted.get(message.message_id).verify_signature() for message in accepted)
+    assert not any(restarted.ingest(message) for message in accepted)
+    with pytest.raises(ValueError, match="nonce"):
+        restarted.ingest(_inventory(alice, 9, nonce="n2"))
+    assert log.read_bytes() == b"".join(frame(message) + b"\n" for message in accepted)
+
+
+def test_torn_last_log_line_is_skipped_and_next_append_starts_on_a_fresh_line(tmp_path, monkeypatch):
+    log, key = tmp_path / "bt.jsonl", Keypair.generate()
+    first, second, third = (_inventory(key, index) for index in range(3))
+    synced: list[int] = []
+    monkeypatch.setattr(os, "fsync", synced.append)
+    node = MessageStore(log_path=log, clock=lambda: 100)
+    assert node.ingest(first) and node.ingest(second) and synced
+    whole = log.read_bytes()
+    log.write_bytes(whole + frame(third)[:40])
+
+    count = len(synced)
+    restarted = MessageStore(log_path=log, clock=lambda: 100, fsync=False)
+    assert restarted.inventory() == node.inventory() and log.read_bytes() == whole
+
+    def failing_fsync(descriptor: int) -> None:
+        raise OSError("disk gone")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", failing_fsync)
+        with pytest.raises(OSError):
+            MessageStore(log_path=log, clock=lambda: 100).ingest(third)
+    assert log.read_bytes() == whole
+
+    assert restarted.ingest(third) and len(synced) == count
+    assert log.read_bytes() == whole + frame(third) + b"\n"
+    reloaded = MessageStore(log_path=log, clock=lambda: 100)
+    assert reloaded.inventory() == tuple(sorted(message.message_id for message in (first, second, third)))
+
+    lines = log.read_bytes().split(b"\n")
+    lines[1] = lines[1].replace(b'"nonce":"n1"', b'"nonce":"n7"')
+    log.write_bytes(b"\n".join(lines))
+    with pytest.raises(ValueError, match="log line 2"):
+        MessageStore(log_path=log)
+
+
+def test_relays_expire_by_injected_clock_and_interpretable_messages_never_do(tmp_path):
+    log, tick, key = tmp_path / "bt.jsonl", [100], Keypair.generate()
+    node = MessageStore(log_path=log, relay_ttl=50, clock=lambda: tick[0])
+    relay, record = _future(key, nonce="r"), _inventory(key, 0)
+    assert node.ingest(relay) is False and node.ingest(record)
+
+    tick[0] = 150
+    assert node.relay_inventory() == (relay.message_id,) and node.get(relay.message_id) == relay
+    assert node.get(relay.message_id, now=151) is None and node.relay_inventory(now=150) == (relay.message_id,)
+    tick[0] = 151
+    assert node.get(relay.message_id) is None
+    assert node.relay_inventory() == () and node.expire() == ()
+    assert MessageStore(log_path=log, relay_ttl=50, clock=lambda: tick[0]).relay_inventory() == ()
+
+    tick[0] = 10**9
+    assert node.inventory() == (record.message_id,) and node.get(record.message_id) == record
+    size = log.stat().st_size
+    assert node.ingest(relay) is False and node.relay_inventory() == ()
+    assert log.stat().st_size == size
+    fresh = _future(key, nonce="fresh", created_at=tick[0] - 10)
+    assert node.ingest(fresh) is False and node.relay_inventory() == (fresh.message_id,)
+    with pytest.raises(ValueError, match="relay_ttl"):
+        MessageStore(relay_ttl=0)
+
+
+def test_compaction_drops_expired_relays_and_bounds_the_log(tmp_path):
+    log, tick, key = tmp_path / "bt.jsonl", [1_000], Keypair.generate()
+    keep = _inventory(Keypair.generate(), 0, created_at=1_000)
+    node = MessageStore(log_path=log, relay_ttl=60, rate_limit=1_000, clock=lambda: tick[0], fsync=False)
+    assert node.ingest(keep)
+    sizes = []
+    for round_ in range(5):
+        for index in range(20):
+            assert node.ingest(_future(key, nonce=f"{round_}-{index}", created_at=tick[0])) is False
+        assert len(node.relay_inventory()) == 20
+        tick[0] += 61
+        assert node.compact() == 20
+        sizes.append(log.stat().st_size)
+    assert sizes == [len(frame(keep)) + 1] * 5
+
+    live = _future(key, nonce="live", created_at=tick[0])
+    assert node.ingest(live) is False and node.compact() == 0
+    assert log.read_bytes() == frame(keep) + b"\n" + frame(live) + b"\n"
+    restarted = MessageStore(log_path=log, relay_ttl=60, clock=lambda: tick[0])
+    assert restarted.inventory() == (keep.message_id,) and restarted.relay_inventory() == (live.message_id,)
+    assert [path.name for path in tmp_path.iterdir()] == ["bt.jsonl"]
