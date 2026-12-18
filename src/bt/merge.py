@@ -9,13 +9,28 @@ reach the same set. Nothing is ever removed, so there is nothing to conflict.
 Order is derived, never stored: signed ``created_at``, then the lower message
 ID (``order_key``, as inside a ``forward_order`` class). Every node that holds
 the same set derives the same sequence and the same log bytes.
+
+``reconcile`` is where a node takes offline captures into the log it holds: a
+capture whose signed ``created_at`` is too old is left out (#32).
 """
 
 from __future__ import annotations
 
-from typing import Iterable
+from typing import Iterable, NamedTuple
 
-from .bluetooth import SignedMessage, frame, order_key
+from .bluetooth import MAX_RELAY_TTL, SignedMessage, frame, order_key
+
+CAPTURE_MAX_AGE = MAX_RELAY_TTL
+"""Default ``max_age`` of ``reconcile``: no relay or mailbox holds a message longer."""
+EXPIRED_CAPTURE = "expired capture"
+FUTURE_CAPTURE = "future capture"
+
+
+class Reconciled(NamedTuple):
+    messages: tuple[SignedMessage, ...]
+    """The new log, in replay order, as ``merge`` gives it."""
+    rejected: dict[str, str]
+    """Message ID to reason, for each capture left out."""
 
 
 def merge(*logs: Iterable[SignedMessage]) -> tuple[SignedMessage, ...]:
@@ -60,3 +75,45 @@ def merged_log(*logs: Iterable[SignedMessage]) -> bytes:
     these bytes holds exactly the merged messages.
     """
     return b"".join(frame(message) + b"\n" for message in merge(*logs))
+
+
+def reconcile(
+    held: Iterable[SignedMessage], *captures: Iterable[SignedMessage], now: int,
+    max_age: int = CAPTURE_MAX_AGE, max_future_skew: int | None = None,
+) -> Reconciled:
+    """Merge offline ``captures`` into the ``held`` log, leaving out expired captures.
+
+    A captured message that ``held`` lacks is left out, with ``EXPIRED_CAPTURE``,
+    when its signed ``created_at`` is more than ``max_age`` seconds before
+    ``now``. ``created_at`` is signed, so nobody but the author can make an old
+    capture look fresh. A message ``held`` already has is never checked again
+    and never removed: syncing the same capture twice, or re-injecting a merged
+    message, leaves the log unchanged.
+
+    ``max_future_skew`` bounds how far ``created_at`` may lie after ``now``
+    (``FUTURE_CAPTURE``). Its value is #79's decision; the default ``None``
+    applies no bound, as ``merge`` and loading a log do today.
+
+    ``now`` is passed, never read from a clock, so the same inputs give the
+    same result on every node. Messages are verified as ``merge`` verifies them.
+    """
+    if type(now) is not int:
+        raise ValueError("now must be an integer")
+    if type(max_age) is not int or max_age <= 0:
+        raise ValueError("max_age must be a positive integer")
+    if max_future_skew is not None and (type(max_future_skew) is not int or max_future_skew < 0):
+        raise ValueError("max_future_skew must be None or a non-negative integer")
+    held = tuple(held)
+    known = {message.message_id for message in held}
+    kept: list[SignedMessage] = []
+    rejected: dict[str, str] = {}
+    for message in merge(held, *captures):
+        if message.message_id not in known:
+            if now - message.created_at > max_age:
+                rejected[message.message_id] = EXPIRED_CAPTURE
+                continue
+            if max_future_skew is not None and message.created_at - now > max_future_skew:
+                rejected[message.message_id] = FUTURE_CAPTURE
+                continue
+        kept.append(message)
+    return Reconciled(tuple(kept), rejected)

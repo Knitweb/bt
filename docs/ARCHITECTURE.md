@@ -341,6 +341,14 @@ These rules sit on top of the frozen wire format and do not change it.
   an offline capture may arrive days later. The future-skew bound of #79
   belongs at ingest. A sender that reused a nonce on two devices signed two
   different messages, and both are kept.
+- **Capture expiry (#32)**: a node syncs offline captures into the log it
+  holds with `reconcile(held, *captures, now=...)`. A captured message the node
+  lacks is left out, with the reason `expired capture`, when its signed
+  `created_at` is more than `max_age` before `now`; the default is
+  `CAPTURE_MAX_AGE`, equal to `MAX_RELAY_TTL` (7 days). Messages already held
+  are never checked again or removed, so syncing the same capture twice changes
+  nothing. `now` is passed, not read from a clock. `max_future_skew` bounds
+  future-dated captures; it defaults to no bound until #79 sets a value.
 
 ## Non-Goals For This First Version
 
