@@ -29,6 +29,7 @@ import shlex
 import subprocess
 import tarfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 NON_GITHUB_ROUTES_TO_ADD = [
     "Knitweb-owned Forgejo mirror",
@@ -42,6 +43,13 @@ NON_GITHUB_ROUTES_TO_ADD = [
 
 def git(repo: Path, *args: str) -> str:
     return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+
+def is_github(url: str) -> bool:
+    """True when the host of ``url`` (a URL or scp-style ``user@host:path``) is github.com."""
+    host = urlsplit(url).hostname if "://" in url else url.split(":", 1)[0].rpartition("@")[2]
+    host = (host or "").lower().rstrip(".")
+    return host == "github.com" or host.endswith(".github.com")
 
 
 def sha256_file(path: Path) -> str:
@@ -145,7 +153,7 @@ def main(argv: list[str] | None = None) -> int:
         "recovery_routes": [
             {"route": "git bundle file", "locator": bundle_path.name, "github": False},
             {"route": "source tarball file", "locator": tar_path.name, "github": False},
-            *({"route": "mirror", "locator": url, "github": "github.com" in url.lower()} for url in sorted(set(args.mirror))),
+            *({"route": "mirror", "locator": url, "github": is_github(url)} for url in sorted(set(args.mirror))),
         ],
         "authority_rule": [
             "Verify the commit hash.",

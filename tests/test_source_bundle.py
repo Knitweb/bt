@@ -8,6 +8,7 @@ this repository (a shallow clone has no full history to bundle).
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import shlex
@@ -153,3 +154,22 @@ def test_tarball_hash_matches_one_built_on_another_machine(repo, tmp_path):
     """Recorded on macOS (Python 3.12, Git 2.39); CI on Linux must reproduce it byte for byte."""
     manifest = _build(repo, tmp_path / "out")
     assert manifest["source_tarball"]["sha256"] == "860e1dc955a3ba9e375fcb69761afb6676ef446acc38fa4165ef77d615d029dd"
+
+
+@pytest.mark.parametrize(
+    ("url", "github"),
+    [
+        ("https://github.com/Knitweb/bt.git", True),
+        ("git@github.com:Knitweb/bt.git", True),
+        ("ssh://git@GitHub.com/Knitweb/bt.git", True),
+        ("https://codeberg.org/knitweb/bt.git", False),
+        ("https://evil.example/github.com/bt.git", False),
+        ("https://github.com.evil.example/bt.git", False),
+        ("git@forge.example.org:knitweb/github.com.git", False),
+    ],
+)
+def test_mirror_routes_are_flagged_github_by_host_only(url, github):
+    spec = importlib.util.spec_from_file_location("make_source_bundle", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.is_github(url) is github
