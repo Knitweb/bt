@@ -127,7 +127,7 @@ def test_suppression_is_per_peer():
 
 def test_an_old_duplicate_still_marks_its_sender():
     node, message = _node(), _message(1)
-    fresh, later = message.created_at + 1, message.created_at + 400  # later is past the 300 s max_age
+    fresh, later = message.created_at + 1, message.created_at + 400  # a held copy is never refused for its age
     node.receive(message, peer="q", now=fresh)
     assert node.receive(message, peer="p", now=later) is False
     assert node.outbox("p", now=later) == ()

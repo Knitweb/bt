@@ -2,7 +2,7 @@
 
 ``plan`` reads the logs and works out the result with ``merge.reconcile``.
 ``render`` prints the result as a diff, whose text depends only on the log
-contents, ``now`` and ``max_age``. File paths, the order of the source logs
+contents, ``now``, ``max_age`` and ``max_clock_skew``. File paths, the order of the source logs
 and the clock do not change it. A dry run, the default, prints the diff and
 writes nothing. ``apply`` then atomically writes the reconciled log:
 ``merged_log`` of the result, which every node with the same inputs writes
@@ -22,12 +22,14 @@ from pathlib import Path
 from typing import Iterable, NamedTuple
 
 from .bluetooth import SignedMessage, frame, read_log
+from .bluetooth import MAX_CLOCK_SKEW
 from .merge import CAPTURE_MAX_AGE, merged_log, reconcile
 
 
 class SyncPlan(NamedTuple):
     now: int
     max_age: int
+    max_clock_skew: int
     before: bytes
     """The local log as it is now; empty when there is no log yet."""
     after: bytes
@@ -39,7 +41,7 @@ class SyncPlan(NamedTuple):
     added: tuple[SignedMessage, ...]
     """Messages the local log lacks and gains, in replay order."""
     rejected: tuple[tuple[SignedMessage, str], ...]
-    """Captures left out, with the reason, in replay order."""
+    """Captures left out (expired or future-dated), with the reason, in replay order."""
     conflicts: tuple[tuple[str, int, bytes, bool], ...]
     """Per message ID seen with more than one valid frame, when the log does not
     hold the frame kept yet: the ID, the number of frames, the frame kept (the
@@ -60,7 +62,7 @@ def _order(message: SignedMessage) -> tuple[int, str]:
 
 def plan(
     log: str | os.PathLike[str], sources: Iterable[str | os.PathLike[str]], *,
-    now: int, max_age: int = CAPTURE_MAX_AGE,
+    now: int, max_age: int = CAPTURE_MAX_AGE, max_clock_skew: int = MAX_CLOCK_SKEW,
 ) -> SyncPlan:
     """What syncing ``sources`` into ``log`` changes, without changing anything.
 
@@ -72,7 +74,7 @@ def plan(
     held = read_log(path) if path.exists() else ()
     paths = [Path(source) for source in sources]
     captures = [read_log(source) for source in paths]
-    result = reconcile(held, *captures, now=now, max_age=max_age)
+    result = reconcile(held, *captures, now=now, max_age=max_age, max_future_skew=max_clock_skew)
 
     held_frames = {message.message_id: frame(message) for message in held}
     kept = {message.message_id: frame(message) for message in result.messages}
@@ -86,6 +88,7 @@ def plan(
     return SyncPlan(
         now=now,
         max_age=max_age,
+        max_clock_skew=max_clock_skew,
         before=before,
         after=merged_log(result.messages),
         held=len(held),
@@ -111,7 +114,7 @@ def plan(
 def render(sync: SyncPlan) -> str:
     """The diff of ``sync`` as text: the same plan always gives the same bytes."""
     lines = [
-        f"now {sync.now}  max_age {sync.max_age}",
+        f"now {sync.now}  max_age {sync.max_age}  max_clock_skew {sync.max_clock_skew}",
         f"local {sync.held} messages {_sha256(sync.before)}",
         *(f"from {digest} {count} messages" for digest, count in sync.sources),
         f"add {len(sync.added)}",

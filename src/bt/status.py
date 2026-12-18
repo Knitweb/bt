@@ -18,7 +18,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import Iterable, Mapping
 
-from .bluetooth import PRIORITY_CRITICAL, priority_class
+from .bluetooth import PRIORITY_CRITICAL, priority_class, relay_expired
 from .descriptor import PeerBook
 from .gossip import Gossip
 from .mailbox import Mailbox
@@ -175,8 +175,9 @@ def mesh_status(
     Seen-sets live in memory and are bounded, so after a restart a message can
     count as waiting again; the next contact sends it once more and the
     receiver drops the copy. Only messages inside the relay window (signed
-    ``created_at`` at most ``relay_ttl`` before ``now``) count as waiting or
-    sent: gossip never sends older ones and forgets who had them.
+    ``created_at`` at most ``relay_ttl`` before ``now`` and, for an offer, not
+    past its signed expiry) count as waiting or sent: gossip never sends other
+    ones and forgets who had them.
 
     ``orders`` maps the message ID that carries each of this node's orders to
     its ``BtMarket`` order ID; ``market.order_mode`` says whether real money is
@@ -184,7 +185,6 @@ def mesh_status(
     outside the relay window is neither sealed nor passed on any more.
     """
     store = gossip.store
-    horizon = now - store.relay_ttl
     linked = frozenset(linked)
     seen: set[str] = set()
     for peer in gossip.peers():
@@ -203,7 +203,10 @@ def mesh_status(
         message = store.get(message_id, now=now)
         if message is not None and message.sender == own_sender:
             own.append(message)
-    pending = [message for message in own if message.created_at >= horizon and message.message_id not in seen]
+    pending = [
+        message for message in own
+        if not relay_expired(message, now, store.relay_ttl) and message.message_id not in seen
+    ]
 
     profiles = PeerBook(clock=lambda: now)
     for message in own:
@@ -213,9 +216,10 @@ def mesh_status(
     sealed = sent = trial = real = 0
     for message_id, order_id in (orders or {}).items():
         message = store.get(message_id, now=now)
-        if message_id in seen and (message is None or message.created_at >= horizon):
+        live = message is None or not relay_expired(message, now, store.relay_ttl)
+        if message_id in seen and live:
             sent += 1
-        elif message is not None and message.created_at >= horizon:
+        elif message is not None and live:
             sealed += 1
         if market is not None and market.order_mode(order_id) == REAL_FUNDS:
             real += 1

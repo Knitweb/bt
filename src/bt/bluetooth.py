@@ -35,6 +35,14 @@ RELAY_TTL = 86_400
 """Default ``relay_ttl``: seconds a relayed message is kept after its signed ``created_at``."""
 MAX_RELAY_TTL = 7 * 86_400
 """Hard maximum for ``relay_ttl``, so relay and mailbox storage is always garbage-collected."""
+MAX_CLOCK_SKEW = 300
+"""Default ``max_clock_skew`` (#79): seconds a signed ``created_at`` may lie ahead of the local clock.
+
+The default is 300 s and is configurable; see ``clock_skew``. It bounds only the
+future side. How old a message may be is the business of ``relay_ttl``.
+"""
+CLOCK_SKEW_ENV = "BT_MAX_CLOCK_SKEW"
+"""Environment variable that overrides ``MAX_CLOCK_SKEW`` for a store, a mailbox or ``bt sync``."""
 PRIORITY_CRITICAL = 0
 PRIORITY_NORMAL = 1
 FORWARD_QUOTA = (3, 1)
@@ -51,6 +59,28 @@ _PUBLIC_KEY_HEX = re.compile(r"[0-9a-f]{64}")
 _SIGNATURE_HEX = re.compile(r"[0-9a-f]{128}")
 _REQUIRED_FIELDS = frozenset({"message_type", "sender", "public_key", "created_at", "nonce", "payload", "protocol", "signature"})
 _WIRE_FIELDS = _REQUIRED_FIELDS | {"message_id"}
+
+
+def clock_skew(value: int | None = None) -> int:
+    """The future-skew bound in whole seconds: ``value``, else ``BT_MAX_CLOCK_SKEW``, else ``MAX_CLOCK_SKEW``.
+
+    An invalid setting raises ValueError and never falls back to the default:
+    a bound that is silently wrong is worse than a node that does not start.
+    It must be an integer from 0 to ``MAX_RELAY_TTL``, so a message is never
+    held for more than ``relay_ttl`` plus this bound, and so at most twice
+    ``MAX_RELAY_TTL``. Only the constructor of a store (or a CLI) reads the
+    environment; ``merge`` and ``reconcile`` stay functions of their arguments.
+    """
+    if value is None:
+        text = os.environ.get(CLOCK_SKEW_ENV)
+        if text is None:
+            return MAX_CLOCK_SKEW
+        if not (text.isascii() and text.isdigit()):
+            raise ValueError(f"{CLOCK_SKEW_ENV} must be a whole number of seconds")
+        value = int(text)
+    if type(value) is not int or not 0 <= value <= MAX_RELAY_TTL:
+        raise ValueError("max_clock_skew must be an integer from 0 to MAX_RELAY_TTL")
+    return value
 
 
 def protocol_version(protocol: object) -> int:
@@ -187,6 +217,33 @@ def priority_class(message: SignedMessage) -> int:
     return PRIORITY_NORMAL
 
 
+def signed_expiry(message: SignedMessage) -> int | None:
+    """The signed ``expires_at`` of an offer this node interprets, else None.
+
+    An offer says in its signed payload until when it stands. Read only from
+    signed content: a relay cannot add, move or remove it without breaking the
+    signature. No other v1 type has one, and a relay-only newer version is
+    never interpreted, so only ``relay_ttl`` bounds those.
+    """
+    expiry = message.payload.get("expires_at") if message.supported and message.message_type == "offer" else None
+    return expiry if type(expiry) is int else None
+
+
+def relay_expired(message: SignedMessage, clock: int, relay_ttl: int) -> bool:
+    """True once a relay stops holding and forwarding ``message`` (#87).
+
+    Absolute and signed: ``relay_ttl`` seconds after its signed ``created_at``,
+    or when its signed offer expiry has passed, whichever comes first. Both
+    bounds are read from the message, and the same clock gives the same answer
+    on every node. The frame carries no TTL or hop counter that a relay could
+    rewrite; hops travel beside it (see ``gossip``). A message may be held at
+    most ``relay_ttl`` plus ``max_clock_skew`` seconds from arrival, because
+    ingest refuses a ``created_at`` further ahead than that.
+    """
+    expiry = signed_expiry(message)
+    return clock - message.created_at > relay_ttl or (expiry is not None and clock > expiry)
+
+
 def order_key(item: tuple[str, SignedMessage]) -> tuple[int, str]:
     """Sort key of a ``(message_id, message)`` pair: signed ``created_at``, then message ID.
 
@@ -258,7 +315,14 @@ class MessageStore:
     after its signed ``created_at``, measured with ``now`` or the injected
     clock; ``relay_ttl`` is at most ``MAX_RELAY_TTL``. Expired relays leave
     ``relay_inventory``, ``get`` and, on ``compact``, the log. Messages this
-    node can interpret never expire.
+    node can interpret never expire from the store, but ``Gossip`` and
+    ``Mailbox`` stop relaying them by the same ``relay_expired`` rule.
+
+    Ingest refuses a signed ``created_at`` more than ``max_clock_skew`` seconds
+    ahead of the clock (#79; default ``MAX_CLOCK_SKEW``, 300 s). A date far in
+    the future would otherwise stretch ``relay_ttl`` without bound. Messages
+    from the past are never refused for their age alone: ``max_age`` is an
+    opt-in freshness window for a caller that wants one.
 
     ``forward_order`` picks what to send in a short contact window: signed
     critical messages first, each class capped by ``FORWARD_QUOTA``.
@@ -272,6 +336,7 @@ class MessageStore:
         self, *, rate_limit: int = DEFAULT_RATE_LIMIT, rate_window: int = DEFAULT_RATE_WINDOW, nonce_capacity: int = 256,
         max_peers: int = 256, clock: Callable[[], int] | None = None,
         relay_ttl: int = RELAY_TTL, log_path: str | os.PathLike[str] | None = None, fsync: bool = True,
+        max_clock_skew: int | None = None,
     ) -> None:
         for name, value in (
             ("rate_limit", rate_limit), ("rate_window", rate_window), ("nonce_capacity", nonce_capacity),
@@ -286,6 +351,7 @@ class MessageStore:
         self.nonce_capacity = nonce_capacity
         self.max_peers = max_peers
         self.relay_ttl = relay_ttl
+        self.max_clock_skew = clock_skew(max_clock_skew)
         self.fsync = fsync
         self.log_path = None if log_path is None else Path(log_path)
         self._clock = clock or (lambda: int(time.time()))
@@ -296,20 +362,25 @@ class MessageStore:
         if self.log_path is not None:
             self._load(self.log_path)
 
-    def ingest(self, message: SignedMessage, *, now: int | None = None, max_age: int = 300) -> bool:
+    def ingest(self, message: SignedMessage, *, now: int | None = None, max_age: int | None = None) -> bool:
         """Store a message; True only if it is new and this node can interpret it.
 
         A newer schema version is kept unchanged for relaying (``relay_inventory``)
         and returns False. Duplicates and relays already past ``relay_ttl``
-        return False and use no quota. A bad signature, a stale message, a
-        reused nonce or a sender over its rate limit raises ValueError. A
-        rate-limited message is not remembered, so the sender can retry it in a
+        return False and use no quota. A bad signature, a ``created_at`` more
+        than ``max_clock_skew`` ahead of ``now`` (or the clock), a message older
+        than ``max_age`` if one is given, a reused nonce or a sender over its
+        rate limit raises ValueError. A rejected message leaves no trace, and a
+        rate-limited one is not remembered, so the sender can retry it in a
         later window.
         """
         if not (message.verify() if message.supported else message.verify_signature()):
             raise ValueError("invalid BT message signature")
-        if now is not None and (message.created_at > now or now - message.created_at > max_age):
-            raise ValueError("stale or future BT message")
+        clock = self._clock() if now is None else now
+        if message.created_at - clock > self.max_clock_skew:
+            raise ValueError("future BT message")
+        if max_age is not None and clock - message.created_at > max_age:
+            raise ValueError("stale BT message")
         message_id = message.message_id
         if message_id in self._messages or message_id in self._relay:
             return False
@@ -410,7 +481,7 @@ class MessageStore:
         return len(lines) - len(keep)
 
     def _expired(self, message: SignedMessage, now: int | None) -> bool:
-        return (self._clock() if now is None else now) - message.created_at > self.relay_ttl
+        return relay_expired(message, self._clock() if now is None else now, self.relay_ttl)
 
     def _admit(self, message: SignedMessage) -> _PeerState:
         """Record an accepted message: its nonce, its sender's recency, the message."""

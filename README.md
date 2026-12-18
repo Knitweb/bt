@@ -36,7 +36,11 @@ conflicts, into one order that every node derives. Over Bluetooth LE, a
 transport adapter fragments each frame to the link's MTU, checks the
 reassembled bytes and treats every BLE peer as one more gossip link. The
 optional `bt[ble]` extra supplies a BLE central; a BlueZ GATT backend is
-required by node operators for real peripheral serving.
+required by node operators for real peripheral serving. A signed `created_at`
+more than `MAX_CLOCK_SKEW` (300 s, configurable) ahead of the clock is rejected
+at ingest, and a relay stops forwarding a message a bounded time after it was
+signed (at most `MAX_RELAY_TTL`, seven days), so a date far in the future cannot
+keep a message in circulation.
 
 ## Local Market Beacon
 

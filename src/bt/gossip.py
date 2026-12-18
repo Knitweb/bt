@@ -14,7 +14,7 @@ what stop loops and amplification.
 
 from __future__ import annotations
 
-from .bluetooth import MessageStore, SignedMessage
+from .bluetooth import MessageStore, SignedMessage, relay_expired
 
 MAX_HOPS = 7
 """Default number of links a message may cross."""
@@ -25,10 +25,12 @@ class Gossip:
 
     Seen-sets are bounded: at most ``seen_capacity`` IDs per neighbour and
     ``max_peers`` neighbours, least recently used first out. Gossip forwards
-    nothing older than the store's ``relay_ttl``, and seen entries older than
-    that are dropped, so the TTL never causes a repeat send. Seen-sets and hop
-    counts live in memory. After a restart a node may send a message once more;
-    the receiver drops the duplicate by message ID without spending quota.
+    nothing past ``relay_expired`` (the store's ``relay_ttl`` after the signed
+    ``created_at``, or an offer's signed expiry), and seen entries older than
+    ``relay_ttl`` are dropped, so expiry never causes a repeat send. Seen-sets
+    and hop counts live in memory. After a restart a node may send a message
+    once more; the receiver drops the duplicate by message ID without spending
+    quota.
     """
 
     def __init__(
@@ -69,17 +71,18 @@ class Gossip:
         """What to send ``peer`` now: messages in ``forward_order``, each with the hop count to send beside it.
 
         Skips what ``peer`` already has, messages that have used ``max_hops``
-        and messages older than ``relay_ttl``. Everything returned counts as
+        and messages past ``relay_expired``. Everything returned counts as
         sent to ``peer``, so call this only for frames you transmit.
         """
-        horizon = (self.store._clock() if now is None else now) - self.store.relay_ttl
+        clock = self.store._clock() if now is None else now
+        horizon = clock - self.store.relay_ttl
         seen = self._seen.get(peer, {})
         for message_id in [key for key, created_at in seen.items() if created_at < horizon]:
             del seen[message_id]
         skip, live = set(seen), {}
         for message_id in self.store.inventory() + self.store.relay_inventory(now=now):
             message = self.store.get(message_id, now=now)
-            if message.created_at < horizon:
+            if relay_expired(message, clock, self.store.relay_ttl):
                 skip.add(message_id)
                 continue
             live[message_id] = self._hops.get(message_id, 0)

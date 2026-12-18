@@ -12,8 +12,9 @@ the author's quota and recorded none of the author's nonces.
 The same attacks also run through a mailbox relay's deposit and replay (#73),
 and the logs of nodes behind different relays merge to the same log (#17, #18).
 
-No case depends on the ``max_age`` acceptance window (#79): every store uses an
-injected clock and ``ingest`` is called without ``now``.
+No case depends on the clock-skew bound (#79) or on ``max_age``: every store uses an
+injected clock, and every message is dated at or just before it. The same attacks run
+against every transport adapter in ``test_transport_adapters.py`` (#85).
 """
 
 from __future__ import annotations
