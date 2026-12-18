@@ -179,6 +179,10 @@ These rules sit on top of the frozen wire format and do not change it.
   age, so the TTL never causes a repeat send. Seen-sets and hop counts are kept in
   memory. After a restart a node may send a message once more; the receiver
   drops it by message ID without spending quota.
+- **Age**: when `receive` is given `now`, the store's `max_age` acceptance
+  window (300 s, #79) limits how long a new message can keep travelling, not
+  `relay_ttl`. A correctly signed copy of a message the node already holds is
+  never refused as stale; it only marks its sender.
 - **Forgeries**: a frame the store rejects raises in `receive` and leaves no seen
   entry and no hop count, so it is never forwarded. `tests/test_gossip.py` replays
   the transport-conformance attacks through gossip.

@@ -49,13 +49,16 @@ class Gossip:
 
         A local message has no ``peer`` and 0 hops. Returns what
         ``MessageStore.ingest`` returns. A message the store rejects raises
-        ``ValueError`` and leaves no trace here either. The lowest hop count
-        seen for a message is kept, so a shorter path can carry it further.
+        ``ValueError`` and leaves no trace here either. A correctly signed copy
+        of a held message returns False without ingest, however old, so
+        ``peer`` is still marked. The lowest hop count seen for a message is
+        kept, so a shorter path can carry it further.
         """
         if type(hops) is not int or hops < 0:
             raise ValueError("hops must be a non-negative integer")
-        accepted = self.store.ingest(message, now=now)
         message_id = message.message_id
+        held = self.store.get(message_id, now=now) is not None and message.verify_signature()
+        accepted = False if held else self.store.ingest(message, now=now)
         if self.store.get(message_id, now=now) is not None:
             self._hops[message_id] = min(hops, self._hops.get(message_id, hops))
             if peer is not None:

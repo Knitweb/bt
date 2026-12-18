@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections import Counter
 from typing import Any
@@ -122,6 +123,17 @@ def test_suppression_is_per_peer():
     assert node.outbox("c") == ()
     assert node.outbox("d") == ((message, 3),)
 
+
+
+def test_an_old_duplicate_still_marks_its_sender():
+    node, message = _node(), _message(1)
+    fresh, later = message.created_at + 1, message.created_at + 400  # later is past the 300 s max_age
+    node.receive(message, peer="q", now=fresh)
+    assert node.receive(message, peer="p", now=later) is False
+    assert node.outbox("p", now=later) == ()
+    with pytest.raises(ValueError):
+        node.receive(dataclasses.replace(message, signature="00" * 64), peer="z", now=later)
+    assert node.outbox("z", now=later) == ((message, 1),)
 
 def test_fan_out_follows_forward_order_and_quota():
     node = _node()
