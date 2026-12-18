@@ -28,17 +28,26 @@ import json
 import shlex
 import subprocess
 import tarfile
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-NON_GITHUB_ROUTES_TO_ADD = [
-    "Knitweb-owned Forgejo mirror",
-    "bare SSH mirror",
-    "Radicle repository ID",
-    "IPFS CID with multiple pins",
-    "BitTorrent info hash with web seeds",
-    "Software Heritage SWHID",
-]
+# A recovery route an operator has not configured yet. ``mirror.invalid`` is on
+# the IANA-reserved ``.invalid`` TLD (RFC 2606), so this can never resolve or be
+# mistaken for a live address; see docs/SOVEREIGN_DISTRIBUTION.md L2-L5 for the
+# real mirror, P2P and archive routes this is a stand-in for.
+PLACEHOLDER_ROUTE = {
+    "name": "Non-GitHub mirror (placeholder — not yet configured)",
+    "type": "mirror",
+    "identifier": "ssh://git@mirror.invalid/knitweb/bt.git",
+    "github": False,
+    "placeholder": True,
+    "fill_in": (
+        "Replace this entry with a real mirror, Radicle ID or archive "
+        "identifier before relying on this manifest for recovery; see "
+        "docs/SOVEREIGN_DISTRIBUTION.md sections L2-L5."
+    ),
+}
 
 
 def git(repo: Path, *args: str) -> str:
@@ -50,6 +59,24 @@ def is_github(url: str) -> bool:
     host = urlsplit(url).hostname if "://" in url else url.split(":", 1)[0].rpartition("@")[2]
     host = (host or "").lower().rstrip(".")
     return host == "github.com" or host.endswith(".github.com")
+
+
+def signed_tag_at(repo: Path, commit: str) -> str | None:
+    """The first annotated tag at ``commit`` that carries a PGP or SSH signature, or ``None``.
+
+    Deliberately does not call ``git tag -v``: that needs a keyring or an
+    allowed-signers file, which a build machine (or CI) may not have. Whether
+    the signature actually verifies is for a release reviewer to check, per
+    docs/SOVEREIGN_RELEASE_CHECKLIST.md step 9.
+    """
+    for name in git(repo, "tag", "--points-at", commit).split():
+        ref = f"refs/tags/{name}"
+        if git(repo, "cat-file", "-t", ref) != "tag":
+            continue  # a lightweight tag is just a ref; it cannot carry a signature
+        body = subprocess.check_output(["git", "-C", str(repo), "cat-file", "tag", name], text=True)
+        if "-----BEGIN " in body:
+            return name
+    return None
 
 
 def sha256_file(path: Path) -> str:
@@ -112,7 +139,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--mirror", action="append", default=[], metavar="URL",
-        help="a Git mirror or other route that holds this commit; repeatable",
+        help=(
+            "a Git mirror or other route that holds this commit; repeatable. "
+            "When no non-GitHub mirror is given, the manifest gets a placeholder "
+            "route instead of claiming none is needed."
+        ),
     )
     parser.add_argument(
         "--sign-command", metavar="CMD",
@@ -128,7 +159,12 @@ def main(argv: list[str] | None = None) -> int:
     tree = git(repo, "rev-parse", "HEAD^{tree}")
     commit_time = int(git(repo, "show", "-s", "--format=%ct", "HEAD"))
     tags = git(repo, "tag", "--points-at", "HEAD").split()
+    signed_tag = signed_tag_at(repo, commit)
     branch = git(repo, "branch", "--show-current")
+    # The commit's own date, not wall-clock time: two builds of the same commit
+    # must be byte-identical, and the manifest records nothing about the
+    # machine or moment that built it (see test_manifest_records_nothing_about_the_build_machine).
+    as_of = datetime.fromtimestamp(commit_time, timezone.utc).date().isoformat()
     name = f"bt-{commit[:12]}"
 
     output_dir = Path(args.output_dir)
@@ -145,6 +181,21 @@ def main(argv: list[str] | None = None) -> int:
     )
     bundle_heads = sorted(git(repo, "bundle", "list-heads", str(bundle_path.resolve())).splitlines())
 
+    mirror_routes = [
+        {
+            "name": urlsplit(url).hostname or url,
+            "type": "mirror",
+            "identifier": url,
+            "github": is_github(url),
+        }
+        for url in sorted(set(args.mirror))
+    ]
+    recovery_routes = [{**route, "as_of": as_of} for route in mirror_routes]
+    if not any(not route["github"] for route in recovery_routes):
+        # No real non-GitHub route was given: say so plainly with a placeholder
+        # instead of a manifest that looks recovery-ready but is not (#116).
+        recovery_routes.append({**PLACEHOLDER_ROUTE, "as_of": as_of})
+
     manifest = {
         "project": "BT",
         "repository": "Knitweb/bt",
@@ -152,6 +203,7 @@ def main(argv: list[str] | None = None) -> int:
         "tree": tree,
         "commit_time": commit_time,
         "tags": sorted(tags),
+        "signed_tag": signed_tag,
         "source_tarball": {
             "file": tar_path.name,
             "sha256": sha256_file(tar_path),
@@ -166,11 +218,7 @@ def main(argv: list[str] | None = None) -> int:
             "heads": bundle_heads,
             "reproducible": False,
         },
-        "recovery_routes": [
-            {"route": "git bundle file", "locator": bundle_path.name, "github": False},
-            {"route": "source tarball file", "locator": tar_path.name, "github": False},
-            *({"route": "mirror", "locator": url, "github": is_github(url)} for url in sorted(set(args.mirror))),
-        ],
+        "recovery_routes": recovery_routes,
         "authority_rule": [
             "Verify the commit hash.",
             "Verify the signed tag when present.",
@@ -186,7 +234,6 @@ def main(argv: list[str] | None = None) -> int:
             f"git -C bt-restored checkout {commit}",
             f"tar -xf {tar_path.name}",
         ],
-        "non_github_routes_to_add": NON_GITHUB_ROUTES_TO_ADD,
     }
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
 
