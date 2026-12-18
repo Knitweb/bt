@@ -297,3 +297,22 @@ def test_rejected_attestation_envelope_is_not_stored(pair, buyer, auditor):
     assert market.trust_book.score(buyer.peer_id, now=150) == 0
     assert market.ingest_envelope(envelope, now=150)  # still acceptable while the attestation is live
     assert market.trust_book.score(buyer.peer_id, now=150) == 50
+
+
+def test_a_replayed_order_after_its_fill_does_not_fill_again(pair, buyer, seller):
+    """#32 duplicate-fill: re-injecting a filled order, by envelope or directly, restores no quantity."""
+    market = BtMarket(pair)
+    for name, key in (("buyer", buyer), ("seller", seller)):
+        market.register_actor(Actor(f"person:{name}", PERSON, key.peer_id, identified=True))
+    envelopes = []
+    for key, side, nonce in ((buyer, "buy", "fill-buy"), (seller, SELL, "fill-sell")):
+        signed = SignedOrder.sign(make_order(key, pair, side=side, price="100", quantity="1", created_at=101, nonce=nonce), key)
+        envelopes.append(Envelope.sign("order", signed.to_dict(), key, created_at=101, nonce=nonce))
+        assert market.ingest_envelope(envelopes[-1], now=102)
+    assert len(market.match(now=103)) == 1
+
+    for envelope in envelopes:
+        assert not market.ingest_envelope(envelope, now=104)
+        market.submit_order(SignedOrder.from_dict(envelope.payload), now=104)
+    assert market.match(now=105) == []
+    assert market.orderbook.open_orders() == []

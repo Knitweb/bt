@@ -19,7 +19,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from bt.bluetooth import MessageStore, SignedMessage, bluetooth_peer_id, frame, read_log
 from bt.canonical import canonical_bytes
 from bt.keys import Keypair
-from bt.merge import merge, merged_log
+from bt.merge import CAPTURE_MAX_AGE, EXPIRED_CAPTURE, FUTURE_CAPTURE, merge, merged_log, reconcile
 
 KEYS = tuple(Keypair.from_private_hex("00" * 31 + f"{index:02x}") for index in (0x21, 0x22, 0x23))
 T0 = 1_750_000_000
@@ -230,3 +230,92 @@ def test_read_log_skips_a_torn_last_line_without_changing_the_file(tmp_path):
     log.write_bytes(data)
     assert read_log(log) == tuple(messages)
     assert log.read_bytes() == data
+
+
+# --- #32: offline captures expire by their signed capture time ------------------------------
+
+DAY = 86_400
+
+
+def test_reconcile_expires_a_capture_older_than_max_age_on_both_edges():
+    """#32 acceptance: a capture older than its window is rejected on sync, with the expired-capture reason."""
+    now = T0 + 30 * DAY
+    assert CAPTURE_MAX_AGE == 7 * DAY
+    held = [_message(KEYS[0], 1)]
+    edge = _message(KEYS[1], 2, created_at=now - CAPTURE_MAX_AGE)
+    stale = _message(KEYS[1], 3, created_at=now - CAPTURE_MAX_AGE - 1)
+    fresh = _message(KEYS[2], 4, created_at=now - 60)
+    result = reconcile(held, [stale, edge], [fresh], now=now)
+    assert result.messages == merge(held, [edge, fresh])
+    assert result.rejected == {stale.message_id: EXPIRED_CAPTURE}
+    narrow = reconcile(held, [edge, fresh], now=now, max_age=60)
+    assert narrow.messages == merge(held, [fresh]) and narrow.rejected == {edge.message_id: EXPIRED_CAPTURE}
+
+
+def test_reconcile_never_drops_what_the_node_already_holds():
+    """Re-injecting a merged envelope, or syncing the same capture again later, changes nothing."""
+    rng = random.Random(0x0032_0001)
+    now = T0 + 10 * DAY
+    (held,) = _replicas(rng, _pool(rng, 40), 1)  # all of it captured long before now
+    capture = [_message(KEYS[0], 100 + index, created_at=now - index * DAY) for index in range(10)]
+    first = reconcile(held, capture, now=now)
+    assert set(first.rejected) == {message.message_id for message in capture[8:]}
+    assert first.messages == merge(held, capture[:8])
+
+    later = now + 365 * DAY
+    again = reconcile(first.messages, capture, held, now=later)
+    assert again.messages == first.messages
+    assert again.rejected == first.rejected
+    assert reconcile(first.messages, first.messages, now=later) == (first.messages, {})
+    assert reconcile(first.messages, now=later) == (first.messages, {})
+
+
+def test_reconcile_gives_one_log_whatever_the_capture_order():
+    rng = random.Random(0x0032_0002)
+    now = T0 + 8 * DAY
+    pool = [_message(rng.choice(KEYS), index, created_at=T0 + rng.randrange(2 * DAY)) for index in range(60)]
+    captures = _replicas(rng, pool, 3)
+    result = reconcile([], *captures, now=now)
+    assert all(reconcile([], *order, now=now) == result for order in itertools.permutations(captures))
+    assert result.rejected
+    assert all(now - message.created_at <= CAPTURE_MAX_AGE for message in result.messages)
+    assert all(now - message.created_at > CAPTURE_MAX_AGE for message in merge(*captures) if message.message_id in result.rejected)
+    assert len(result.messages) + len(result.rejected) == len(merge(*captures))
+
+
+def test_an_expired_capture_cannot_be_made_to_look_fresh_by_a_relay():
+    """Moving the signed capture time breaks the signature; reconcile refuses the whole sync."""
+    now = T0 + 30 * DAY
+    stale = _message(KEYS[0], 1, created_at=now - 8 * DAY)
+    moved = SignedMessage.from_dict({key: value for key, value in {**stale.to_dict(), "created_at": now}.items() if key != "message_id"})
+    with pytest.raises(ValueError, match="invalid"):
+        reconcile([], [moved], now=now)
+    assert reconcile([], [stale], now=now).rejected == {stale.message_id: EXPIRED_CAPTURE}
+
+
+def test_reconcile_future_skew_is_a_parameter_with_no_bound_by_default():
+    """#79 picks the value; without it a future-dated capture is kept, as merge keeps it today."""
+    now = T0
+    ahead = _message(KEYS[0], 1, created_at=now + 3600)
+    assert reconcile([], [ahead], now=now) == ((ahead,), {})
+    assert reconcile([], [ahead], now=now, max_future_skew=3600) == ((ahead,), {})
+    assert reconcile([], [ahead], now=now, max_future_skew=3599) == ((), {ahead.message_id: FUTURE_CAPTURE})
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [{"now": 1.0}, {"now": True}, {"now": T0, "max_age": 0}, {"now": T0, "max_age": "7"}, {"now": T0, "max_future_skew": -1}],
+)
+def test_reconcile_rejects_bad_parameters(arguments):
+    with pytest.raises(ValueError):
+        reconcile([], [_message(KEYS[0], 1)], **arguments)
+
+
+def test_reconciled_log_opens_as_a_store(tmp_path):
+    now = T0 + 9 * DAY
+    capture = [_message(KEYS[0], index, created_at=T0 + index * DAY) for index in range(5)]
+    result = reconcile([], capture, now=now)
+    path = tmp_path / "synced.jsonl"
+    path.write_bytes(merged_log(result.messages))
+    store = MessageStore(clock=lambda: now, log_path=path)
+    assert store.inventory() == tuple(sorted(message.message_id for message in capture[2:]))
