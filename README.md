@@ -26,7 +26,10 @@ infrastructure. BT therefore uses:
   payment proofs.
 
 BT's active protocol is `bt.bluetooth.v1`: capability advertisements, inventory,
-want/record exchange and payload chunks are signed, replay-safe messages. The
+want/record exchange and payload chunks are signed, replay-safe messages. A
+node can publish a signed peer descriptor (a `capability` message), so a new
+node that knows one bootstrap peer learns that peer's other verified peers;
+profileless nodes still relay. The
 optional `bt[ble]` extra supplies Linux BLE scanning; a BlueZ GATT backend is
 required by node operators for real peripheral serving.
 
