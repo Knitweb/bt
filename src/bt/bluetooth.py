@@ -33,8 +33,8 @@ MESSAGE_TYPES = frozenset({
 _PROTOCOL_VERSION = re.compile(r"bt\.bluetooth\.v([1-9][0-9]{0,8})")
 _PUBLIC_KEY_HEX = re.compile(r"[0-9a-f]{64}")
 _SIGNATURE_HEX = re.compile(r"[0-9a-f]{128}")
-_REQUIRED_FIELDS = frozenset({"message_type", "sender", "public_key", "created_at", "nonce", "payload", "signature"})
-_WIRE_FIELDS = _REQUIRED_FIELDS | {"protocol", "message_id"}
+_REQUIRED_FIELDS = frozenset({"message_type", "sender", "public_key", "created_at", "nonce", "payload", "protocol", "signature"})
+_WIRE_FIELDS = _REQUIRED_FIELDS | {"message_id"}
 
 
 def protocol_version(protocol: object) -> int:
@@ -151,7 +151,7 @@ class SignedMessage:
             raise ValueError("malformed BT message field")
         message = cls(
             value["message_type"], value["sender"], value["public_key"], value["created_at"],
-            value["nonce"], value["payload"], value["signature"], value.get("protocol", PROTOCOL),
+            value["nonce"], value["payload"], value["signature"], value["protocol"],
         )
         if "message_id" in value and value["message_id"] != message.message_id:
             raise ValueError("BT message ID does not match its content")
