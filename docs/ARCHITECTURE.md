@@ -133,7 +133,8 @@ These rules sit on top of the frozen wire format and do not change it.
 - **Log**: with `log_path`, `MessageStore` appends every accepted message as one
   JSONL line holding its exact `frame()` bytes, before it stores the message.
   Duplicates and rejected messages are not logged. `fsync=True` (the default) makes
-  each append durable before `ingest` returns.
+  each append durable before `ingest` returns. A log has one writer. A failed append
+  is rolled back; if that fails too, the store refuses appends until reopened.
 - **Restart**: a new store on the same path replays the log in order. It rebuilds
   the same inventories and the same nonce caches and sender order; rate counters
   start empty. A line that is not the last and does not parse, verify or re-frame

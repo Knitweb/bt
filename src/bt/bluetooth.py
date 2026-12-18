@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -192,6 +193,10 @@ class MessageStore:
     after its signed ``created_at``, measured with ``now`` or the injected
     clock. Expired relays leave ``relay_inventory``, ``get`` and, on
     ``compact``, the log. Messages this node can interpret never expire.
+
+    A log has one writer: one store, in one thread. Directory entries are
+    synced on POSIX only. If a failed append cannot be rolled back, the store
+    refuses further appends until it is reopened.
     """
 
     def __init__(
@@ -216,6 +221,7 @@ class MessageStore:
         self._messages: dict[str, SignedMessage] = {}
         self._relay: dict[str, SignedMessage] = {}
         self._peers: dict[str, _PeerState] = {}
+        self._log_broken = False
         if self.log_path is not None:
             self._load(self.log_path)
 
@@ -284,20 +290,26 @@ class MessageStore:
         self.expire(now=now)
         if self.log_path is None:
             return 0
-        live = {frame(message) for message in (*self._messages.values(), *self._relay.values())}
+        live = set(self._messages) | set(self._relay)
         lines = self.log_path.read_bytes().split(b"\n")[:-1]
         keep: list[bytes] = []
         for line in lines:
-            if line in live:
-                live.discard(line)
+            message_id = SignedMessage.from_dict(json.loads(line)).message_id
+            if message_id in live:
+                live.discard(message_id)
                 keep.append(line + b"\n")
-        temporary = self.log_path.with_name(self.log_path.name + ".compact")
-        with open(temporary, "wb") as log:
-            log.writelines(keep)
-            log.flush()
-            if self.fsync:
-                os.fsync(log.fileno())
-        os.replace(temporary, self.log_path)
+        descriptor, temporary = tempfile.mkstemp(dir=self.log_path.parent, prefix=self.log_path.name + ".", suffix=".compact")
+        try:
+            with os.fdopen(descriptor, "wb") as log:
+                log.writelines(keep)
+                log.flush()
+                if self.fsync:
+                    os.fsync(log.fileno())
+            os.replace(temporary, self.log_path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(temporary)
+            raise
         self._sync_directory()
         return len(lines) - len(keep)
 
@@ -321,6 +333,8 @@ class MessageStore:
     def _append(self, message: SignedMessage) -> None:
         if self.log_path is None:
             return
+        if self._log_broken:
+            raise OSError("BT message log has an unrolled-back append; reopen the store")
         with open(self.log_path, "ab") as log:
             start = log.tell()
             try:
@@ -329,8 +343,12 @@ class MessageStore:
                 if self.fsync:
                     os.fsync(log.fileno())
             except BaseException:
-                with contextlib.suppress(OSError):
+                try:
                     log.truncate(start)
+                    if self.fsync:
+                        os.fsync(log.fileno())
+                except OSError:
+                    self._log_broken = True
                 raise
 
     def _load(self, path: Path) -> None:

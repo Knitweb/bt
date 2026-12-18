@@ -280,11 +280,14 @@ def test_torn_last_log_line_is_skipped_and_next_append_starts_on_a_fresh_line(tm
     def failing_fsync(descriptor: int) -> None:
         raise OSError("disk gone")
 
+    broken = MessageStore(log_path=log, clock=lambda: 100)
     with monkeypatch.context() as patch:
         patch.setattr(os, "fsync", failing_fsync)
-        with pytest.raises(OSError):
-            MessageStore(log_path=log, clock=lambda: 100).ingest(third)
-    assert log.read_bytes() == whole
+        with pytest.raises(OSError, match="disk gone"):
+            broken.ingest(third)
+    assert log.read_bytes() == whole and broken.inventory() == node.inventory()
+    with pytest.raises(OSError, match="reopen"):
+        broken.ingest(third)
 
     assert restarted.ingest(third) and len(synced) == count
     assert log.read_bytes() == whole + frame(third) + b"\n"
@@ -325,7 +328,8 @@ def test_relays_expire_by_injected_clock_and_interpretable_messages_never_do(tmp
 
 def test_compaction_drops_expired_relays_and_bounds_the_log(tmp_path):
     log, tick, key = tmp_path / "bt.jsonl", [1_000], Keypair.generate()
-    keep = _inventory(Keypair.generate(), 0, created_at=1_000)
+    keep_key = Keypair.generate()
+    keep = _inventory(keep_key, 0, created_at=1_000)
     node = MessageStore(log_path=log, relay_ttl=60, rate_limit=1_000, clock=lambda: tick[0], fsync=False)
     assert node.ingest(keep)
     sizes = []
@@ -344,3 +348,12 @@ def test_compaction_drops_expired_relays_and_bounds_the_log(tmp_path):
     restarted = MessageStore(log_path=log, relay_ttl=60, clock=lambda: tick[0])
     assert restarted.inventory() == (keep.message_id,) and restarted.relay_inventory() == (live.message_id,)
     assert [path.name for path in tmp_path.iterdir()] == ["bt.jsonl"]
+
+    keep_id = keep.message_id
+    keep.payload["ids"].append("sha256:mutated-after-accept")
+    victim = tmp_path / "victim"
+    victim.write_bytes(b"untouched")
+    (tmp_path / "bt.jsonl.compact").symlink_to(victim)
+    assert node.compact() == 0 and node.inventory() == (keep_id,)
+    assert log.read_bytes().startswith(frame(_inventory(keep_key, 0, created_at=1_000)))
+    assert victim.read_bytes() == b"untouched"
