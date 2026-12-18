@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Short-range Bluetooth P2P transport for signed Knitweb records and immutable artifacts."
 requires-python = ">=3.12"
 readme = "README.md"
-license = { text = "Proprietary" }
+license = { text = "Apache-2.0" }
 authors = [{ name = "Knitweb" }]
 dependencies = [
   "cryptography>=48.0.1",
