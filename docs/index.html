@@ -11,12 +11,19 @@
       <header class="topbar">
         <div>
           <h1>BT</h1>
-          <p class="subline">Knitweb PULSE signed-order DEX market</p>
+          <p class="subline" data-plain="subline">Knitweb PULSE signed-order DEX market</p>
         </div>
         <div class="status-strip" aria-label="market status">
           <span><strong id="midPrice">--</strong> PULSE/BT</span>
-          <span><strong id="basketIndex">--</strong> basket</span>
-          <span><strong id="trustFloor">--</strong> trust floor</span>
+          <span><strong id="basketIndex">--</strong> <span data-plain="basket">basket</span></span>
+          <span><strong id="trustFloor">--</strong> <span data-plain="trust_floor">trust floor</span></span>
+        </div>
+        <div class="view-controls">
+          <label class="simple-toggle"><input id="simpleToggle" type="checkbox" /> Eenvoudig / Simple</label>
+          <select id="langSelect" aria-label="Taal / Language">
+            <option value="en">EN</option>
+            <option value="nl">NL</option>
+          </select>
         </div>
         <details class="mesh-status" id="meshStatus">
           <summary>
@@ -34,73 +41,73 @@
           <div class="panel-head">
             <div>
               <h2>PULSE / BT</h2>
-              <p id="marketMode">local signed-order session</p>
+              <p id="marketMode" data-plain="market_mode">local signed-order session</p>
             </div>
-            <button id="seedButton" type="button">Refresh Session</button>
+            <button id="seedButton" type="button" data-plain="start_over">Refresh Session</button>
           </div>
 
           <canvas id="marketCanvas" width="1180" height="360" aria-label="market depth and basket signal"></canvas>
 
-          <div class="basket-grid" id="basketGrid"></div>
+          <div class="basket-grid expert-only" id="basketGrid"></div>
         </section>
 
         <aside class="ticket-panel">
           <div class="panel-head compact">
-            <h2>Order</h2>
+            <h2 data-plain="order">Order</h2>
             <span id="walletBadge">wallet pending</span>
           </div>
 
           <form id="orderForm" class="ticket">
             <label>
-              Side
+              <span data-plain="side">Side</span>
               <select id="sideInput">
-                <option value="buy">Buy PULSE</option>
-                <option value="sell">Sell PULSE</option>
+                <option value="buy" data-plain="buy">Buy PULSE</option>
+                <option value="sell" data-plain="sell">Sell PULSE</option>
               </select>
             </label>
             <label>
-              Price
+              <span data-plain="price">Price</span>
               <input id="priceInput" name="price" inputmode="decimal" value="1.01" />
             </label>
             <label>
-              Quantity
+              <span data-plain="quantity">Quantity</span>
               <input id="quantityInput" name="quantity" inputmode="decimal" value="100" />
             </label>
             <label>
-              Minimum Trust
+              <span data-plain="min_trust">Minimum Trust</span>
               <input id="trustInput" name="trust" type="range" min="0" max="100" value="70" />
               <output id="trustOutput">70</output>
             </label>
-            <button type="submit">Sign Order</button>
+            <button type="submit" data-plain="confirm_order">Sign Order</button>
           </form>
           <ul id="ticketStatus" class="mesh-details ticket-status" role="status" aria-live="polite" aria-label="Your order"></ul>
 
           <div class="settlement">
-            <h3>Settlement</h3>
+            <h3 data-plain="next_steps">Settlement</h3>
             <p id="settlementText">Waiting for a matched trade.</p>
           </div>
         </aside>
 
         <section class="book-panel">
           <div class="panel-head compact">
-            <h2>Order Book</h2>
+            <h2 data-plain="offers">Order Book</h2>
             <span id="bookCount">0 orders</span>
           </div>
           <div class="book-lanes">
             <div>
-              <h3>Asks</h3>
+              <h3 data-plain="for_sale">Asks</h3>
               <table>
                 <thead>
-                  <tr><th>Price</th><th>PULSE</th><th>Trust</th></tr>
+                  <tr><th data-plain="price">Price</th><th>PULSE</th><th data-plain="trust">Trust</th></tr>
                 </thead>
                 <tbody id="asksBody"></tbody>
               </table>
             </div>
             <div>
-              <h3>Bids</h3>
+              <h3 data-plain="wanted">Bids</h3>
               <table>
                 <thead>
-                  <tr><th>Price</th><th>PULSE</th><th>Trust</th></tr>
+                  <tr><th data-plain="price">Price</th><th>PULSE</th><th data-plain="trust">Trust</th></tr>
                 </thead>
                 <tbody id="bidsBody"></tbody>
               </table>
@@ -110,13 +117,13 @@
 
         <section class="safety-panel">
           <div class="panel-head compact">
-            <h2>PULSE Safety</h2>
-            <span>real funds blocked</span>
+            <h2 data-plain="safety">PULSE Safety</h2>
+            <span data-plain="no_real_money">real funds blocked</span>
           </div>
           <div id="safetyList" class="safety-list"></div>
         </section>
 
-        <section class="proof-panel">
+        <section class="proof-panel expert-only">
           <div class="panel-head compact">
             <h2>Proof View</h2>
             <span>replayable</span>
@@ -124,7 +131,7 @@
           <div id="proofList" class="proof-list"></div>
         </section>
 
-        <section class="sovereign-panel">
+        <section class="sovereign-panel expert-only">
           <div class="panel-head compact">
             <h2>Code Resilience</h2>
             <span>GitHub optional</span>
@@ -134,7 +141,7 @@
 
         <section class="trust-panel">
           <div class="panel-head compact">
-            <h2>Trust</h2>
+            <h2 data-plain="trust">Trust</h2>
             <span id="peerCount">0 peers</span>
           </div>
           <div id="trustList" class="trust-list"></div>
@@ -142,12 +149,12 @@
 
         <section class="trades-panel">
           <div class="panel-head compact">
-            <h2>Trades</h2>
+            <h2 data-plain="deals">Trades</h2>
             <span id="tradeCount">0 fills</span>
           </div>
           <table>
             <thead>
-              <tr><th>Price</th><th>PULSE</th><th>BT</th><th>Status</th></tr>
+              <tr><th data-plain="price">Price</th><th>PULSE</th><th>BT</th><th data-plain="state">Status</th></tr>
             </thead>
             <tbody id="tradesBody"></tbody>
           </table>
@@ -155,7 +162,7 @@
       </section>
 
       <footer class="footer">
-        <span>Local browser sandbox. Signed PULSE orders, integer atoms, no custody, no redemption claim.</span>
+        <span data-plain="footer">Local browser sandbox. Signed PULSE orders, integer atoms, no custody, no redemption claim.</span>
         <a href="./DEX_RESEARCH.md">DEX research</a>
         <a href="./BASKET_POLICY.md">Basket policy</a>
         <a href="./INTEGER_TRANSACTIONS.md">Integer policy</a>
@@ -170,6 +177,7 @@
       </footer>
     </main>
     <script src="./mesh-status.js" defer></script>
+    <script src="./simple-mode.js" defer></script>
     <script src="./app.js" defer></script>
   </body>
 </html>
