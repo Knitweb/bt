@@ -112,6 +112,7 @@ python -m pytest -q
 bt demo
 bt pulse-demo
 bt status-demo --docs docs   # test node: trade page and live status on http://127.0.0.1:8790/
+bt sync --dry-run node.jsonl peer.jsonl   # diff of a log reconciliation (the default); --apply writes it
 python scripts/make_source_bundle.py
 git bundle verify dist/bt-<commit>.bundle
 ```
