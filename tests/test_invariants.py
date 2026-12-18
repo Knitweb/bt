@@ -583,7 +583,7 @@ def test_i10_release_identity_is_recoverable_from_bundle_and_manifest_without_an
     bundle_path = out / f"bt-{head[:12]}.bundle"
     manifest = json.loads(manifest_path.read_text())
     assert manifest["head_commit"] == head
-    assert manifest["remotes"] == []
+    assert manifest["recovery_routes"] and all(route["github"] is False for route in manifest["recovery_routes"])
     assert manifest["bundle"]["sha256"] == hashlib.sha256(bundle_path.read_bytes()).hexdigest()
     assert manifest["bundle"]["bytes"] == bundle_path.stat().st_size
     assert "Verify the commit hash." in manifest["authority_rule"]

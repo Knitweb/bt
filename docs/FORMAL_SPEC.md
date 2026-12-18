@@ -120,8 +120,9 @@ as dry-run: `BtMarket.order_mode` is `real_funds` only for an order accepted by
 
 A conforming BT deployment cannot depend on one forge, website, relay, or matching
 server for source recovery or market replay. Release identity is the Git commit,
-optional signed tag, bundle hash, and manifest. Market identity is the signed event
-log that reconstructs actor state, orders, fills, settlement state, and basket state.
+optional signed tag, bundle hash, reproducible source tarball hash, and manifest.
+Market identity is the signed event log that reconstructs actor state, orders,
+fills, settlement state, and basket state.
 
 ## Proof Obligations
 
