@@ -151,6 +151,42 @@ These rules sit on top of the frozen wire format and do not change it.
   compacted log the nonces of dropped relays are gone; those relays are expired,
   so they are still refused.
 
+## Bluetooth Gossip Fan-out
+
+These rules sit on top of the frozen wire format and do not change it.
+
+- **Seen-set**: `Gossip` (`src/bt/gossip.py`) wraps a `MessageStore`. For each
+  neighbour it records the message IDs that neighbour already has, because this
+  node sent them or received them from it. `outbox(peer, budget)` is
+  `forward_order(budget, exclude=seen)`, so priority classes and
+  `FORWARD_QUOTA` (see Forwarding Priority below) apply unchanged. A message
+  never goes back to the neighbour it came from, and never twice over one link.
+  On a line of n nodes a message crosses each of the n−1 links exactly once.
+  Injecting it again causes no forwards, because the store drops it by message
+  ID.
+- **Hops**: the hop count travels beside the frame, for example as a separate
+  BLE value or a relay field. It is never inside the frame, which is signed and
+  frozen.
+  - A local message starts at 0, and every forward adds 1.
+  - A node keeps the lowest count it has seen for a message, and stops
+    forwarding it at `max_hops` (default 7).
+  - A relay can lie about hops, so the limit only bounds how far honest nodes
+    carry a message. Message-ID dedup and the seen-sets are what bound loops and
+    amplification.
+- **Bounds**: each neighbour has at most `seen_capacity` IDs, and there are at most
+  `max_peers` neighbours; the least recently used goes first. Gossip forwards
+  nothing older than the store's `relay_ttl`, and it drops seen entries past that
+  age, so the TTL never causes a repeat send. Seen-sets and hop counts are kept in
+  memory. After a restart a node may send a message once more; the receiver
+  drops it by message ID without spending quota.
+- **Age**: when `receive` is given `now`, the store's `max_age` acceptance
+  window (300 s, #79) limits how long a new message can keep travelling, not
+  `relay_ttl`. A correctly signed copy of a message the node already holds is
+  never refused as stale; it only marks its sender.
+- **Forgeries**: a frame the store rejects raises in `receive` and leaves no seen
+  entry and no hop count, so it is never forwarded. `tests/test_gossip.py` replays
+  the transport-conformance attacks through gossip.
+
 ## Bluetooth Forwarding Priority
 
 These rules sit on top of the frozen wire format and do not change it.
