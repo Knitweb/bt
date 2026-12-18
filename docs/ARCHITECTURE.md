@@ -309,6 +309,39 @@ These rules sit on top of the frozen wire format and do not change it.
   another way (by BLE address, say) loses the dedup between replay and gossip;
   the recipient then drops the second copy by message ID.
 
+## Bluetooth Log Merge and Replay Order
+
+These rules sit on top of the frozen wire format and do not change it.
+
+- **Set**: a message log, such as the `MessageStore` log one device captured
+  offline, is a grow-only set keyed on message ID, the canonical hash of the
+  signed content. `merge(*logs)` (`src/bt/merge.py`) is the union by message
+  ID. It is idempotent, commutative and associative, so devices may merge in
+  any order and any number of times and reach the same set. Nothing is
+  removed, so there are no tombstones and nothing to conflict.
+- **Checks**: every message must verify as a restart from a log checks it.
+  A relay-only newer version is kept unchanged. Anything else raises and
+  nothing is merged. `read_log(path)` reads a log the same way, without
+  changing the file, and skips a torn last line.
+- **One frame per ID**: the message ID covers the signed content, not the
+  signature. An author can sign the same content twice, because Ed25519 allows
+  more than one valid signature. A store keeps whichever copy arrives first;
+  the merge keeps the smaller `frame()`, so its result does not depend on which
+  log held which copy.
+- **Order**: derived, never stored. The merged messages are sorted by signed
+  `created_at`, then by the lower message ID, which is the same as the
+  ascending canonical hash. This is `order_key`, the key `forward_order` uses
+  inside a priority class. `merged_log(*logs)` writes the sequence as log
+  bytes, one `frame()` per line. Every node with the same union writes the
+  same bytes, and a `MessageStore` opened on them holds exactly the merged
+  messages.
+- **No clock, no ingest limits**: the merge reads no clock, and it applies no
+  `max_age`, rate limit or nonce check. Those guard live ingest; in a merge
+  they would make the result depend on the local clock or on merge order, and
+  an offline capture may arrive days later. The future-skew bound of #79
+  belongs at ingest. A sender that reused a nonce on two devices signed two
+  different messages, and both are kept.
+
 ## Non-Goals For This First Version
 
 - No real BT token issuance.

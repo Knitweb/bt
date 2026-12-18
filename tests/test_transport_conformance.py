@@ -9,7 +9,8 @@ byte, under its genuine sender and message ID.
 is rejected the genuine message is still accepted, so the forgery spent none of
 the author's quota and recorded none of the author's nonces.
 
-The same attacks also run through a mailbox relay's deposit and replay (#73).
+The same attacks also run through a mailbox relay's deposit and replay (#73),
+and the logs of nodes behind different relays merge to the same log (#17, #18).
 
 No case depends on the ``max_age`` acceptance window (#79): every store uses an
 injected clock and ``ingest`` is called without ``now``.
@@ -22,11 +23,12 @@ from typing import Any, Callable
 
 import pytest
 
-from bt.bluetooth import MessageStore, SignedMessage, bluetooth_peer_id, frame
+from bt.bluetooth import MessageStore, SignedMessage, bluetooth_peer_id, frame, read_log
 from bt.canonical import canonical_bytes, record_id
 from bt.gossip import Gossip
 from bt.keys import Keypair
 from bt.mailbox import Mailbox
+from bt.merge import merged_log
 
 AUTHOR = Keypair.from_private_hex("00" * 31 + "01")
 RELAY = Keypair.from_private_hex("00" * 31 + "02")
@@ -319,6 +321,21 @@ def test_relay_order_duplicates_drops_and_forgeries_never_change_what_a_node_hol
     assert _held(node) == expected
     assert _held(_store(log_path=log)) == expected
     assert sorted(log.read_bytes().splitlines()) == sorted(expected.values())
+
+
+@pytest.mark.parametrize("schedule", RELAY_SCHEDULES)
+def test_merging_the_logs_of_nodes_behind_different_relays_gives_the_genuine_log(schedule, tmp_path):
+    """One node heard a hostile relay, the other the plain traffic; their merged logs (#17, #18) are identical."""
+    hostile, plain = tmp_path / "hostile.jsonl", tmp_path / "plain.jsonl"
+    node = _store(log_path=hostile)
+    for raw in RELAY_SCHEDULES[schedule](TRAFFIC):
+        _receive(node, raw)
+    node = _store(log_path=plain)
+    for message in TRAFFIC[::-1]:
+        node.ingest(message)
+    genuine = merged_log(TRAFFIC)
+    assert merged_log(read_log(hostile)) == merged_log(read_log(plain)) == genuine
+    assert merged_log(read_log(hostile), read_log(plain)) == merged_log(read_log(plain), read_log(hostile)) == genuine
 
 
 # Mailbox replay (#73). A mailbox is a relay that holds mail for an offline

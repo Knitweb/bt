@@ -187,6 +187,15 @@ def priority_class(message: SignedMessage) -> int:
     return PRIORITY_NORMAL
 
 
+def order_key(item: tuple[str, SignedMessage]) -> tuple[int, str]:
+    """Sort key of a ``(message_id, message)`` pair: signed ``created_at``, then message ID.
+
+    Read only from signed content, so every node holding the same messages
+    derives the same order. Transmit order and replay order (``merge``) share it.
+    """
+    return item[1].created_at, item[0]
+
+
 def transmit_order(held: Iterable[tuple[str, SignedMessage]]) -> list[str]:
     """Message IDs of ``(message_id, message)`` pairs in transmit order.
 
@@ -194,7 +203,7 @@ def transmit_order(held: Iterable[tuple[str, SignedMessage]]) -> list[str]:
     lower message ID. Classes take turns by ``FORWARD_QUOTA``, critical first.
     """
     queues: list[list[str]] = [[] for _ in FORWARD_QUOTA]
-    for message_id, message in sorted(held, key=lambda item: (item[1].created_at, item[0])):
+    for message_id, message in sorted(held, key=order_key):
         queues[priority_class(message)].append(message_id)
     order: list[str] = []
     cursors = [0] * len(queues)
@@ -437,15 +446,8 @@ class MessageStore:
             self._sync_directory()
             return
         data = path.read_bytes()
-        end = data.rfind(b"\n") + 1
-        for number, line in enumerate(data[:end].split(b"\n")[:-1], 1):
-            try:
-                message = SignedMessage.from_dict(json.loads(line))
-            except ValueError as exc:
-                raise ValueError(f"corrupt BT message log line {number}") from exc
-            valid = message.verify() if message.supported else message.verify_signature()
-            if not valid or frame(message) != line:
-                raise ValueError(f"corrupt BT message log line {number}")
+        messages, end = _parse_log(data)
+        for message in messages:
             if message.message_id not in self._messages and message.message_id not in self._relay:
                 self._admit(message)
         if end < len(data):
@@ -466,6 +468,32 @@ class MessageStore:
 def frame(message: SignedMessage) -> bytes:
     """Canonical payload for BLE characteristics or Pulse transport adapters."""
     return canonical_bytes(message.to_dict())
+
+
+def _parse_log(data: bytes) -> tuple[list[SignedMessage], int]:
+    """Messages of a log in line order, and the offset just past its last whole line."""
+    end = data.rfind(b"\n") + 1
+    messages = []
+    for number, line in enumerate(data[:end].split(b"\n")[:-1], 1):
+        try:
+            message = SignedMessage.from_dict(json.loads(line))
+        except ValueError as exc:
+            raise ValueError(f"corrupt BT message log line {number}") from exc
+        valid = message.verify() if message.supported else message.verify_signature()
+        if not valid or frame(message) != line:
+            raise ValueError(f"corrupt BT message log line {number}")
+        messages.append(message)
+    return messages, end
+
+
+def read_log(path: str | os.PathLike[str]) -> tuple[SignedMessage, ...]:
+    """Every message of a ``MessageStore`` log, in line order, checked as a restart checks it.
+
+    A line that does not parse, verify or re-frame to the same bytes raises
+    ValueError. A torn last line is skipped; the file is never changed, so a
+    log can be read while its store is open, or copied from another device.
+    """
+    return tuple(_parse_log(Path(path).read_bytes())[0])
 
 
 class BleakLinuxBridge:
