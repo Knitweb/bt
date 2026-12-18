@@ -157,8 +157,6 @@ git ls-remote <mirror URL> HEAD   # shows the release commit
 As of this checklist's first version, these boxes cannot be ticked yet. Each
 one needs a decision from the owner:
 
-- There is no `LICENSE` or `NOTICE` in the tree. `pyproject.toml` says
-  "Proprietary".
 - Dependencies are lower bounds only (`cryptography>=48.0.1`), and there is no
   lock file. CI installs `pytest` unpinned.
 - No non-GitHub mirror is configured, so the manifest names the bundle and the
