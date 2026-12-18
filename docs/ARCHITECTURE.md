@@ -365,6 +365,8 @@ so Low- and Medium-literacy roles can tell whether an order left the device.
 - **Waiting and sealed**: a message of this node waits, and an order stays
   sealed, until some peer's seen-set holds it. Seen-sets live in memory, so
   after a restart an item can count as waiting again until the next contact.
+  Only messages inside the relay window (`relay_ttl`) count as waiting or
+  sent, because gossip never sends older ones and forgets who had them.
 - **Lines**: `MeshStatus.describe(lang)` gives one line per state, the
   connection line first (the badge). Each line has an icon and a text, never
   colour alone, in English and Dutch. No line contains envelope, nonce, DHT,

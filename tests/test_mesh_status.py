@@ -141,6 +141,25 @@ def test_own_messages_wait_until_a_peer_has_them_and_urgent_ones_are_counted():
     assert mesh_status(gossip, own_sender=ME_ID, now=NOW).pending == 0
 
 
+def test_sent_messages_do_not_turn_back_into_waiting_after_the_relay_window():
+    clock = [NOW]
+    gossip = Gossip(MessageStore(clock=lambda: clock[0], rate_limit=10_000))
+    sent, unsent = _record(ME, 1), _record(ME, 2)
+    for message in (sent, unsent):
+        gossip.receive(message, now=NOW)
+    gossip.outbox(NGO_ID, budget=1, now=NOW)
+    orders = {sent.message_id: "ord-a", unsent.message_id: "ord-b"}
+    status = mesh_status(gossip, own_sender=ME_ID, now=NOW, orders=orders)
+    assert (status.pending, status.sealed_orders, status.sent_orders) == (1, 1, 1)
+
+    later = T0 + gossip.store.relay_ttl + 1
+    clock[0] = later
+    assert gossip.outbox(NGO_ID, now=later) == ()  # gossip forgets both: too old to send
+    status = mesh_status(gossip, own_sender=ME_ID, now=later, orders=orders)
+    assert (status.pending, status.sealed_orders, status.sent_orders, status.trial_orders) == (0, 0, 0, 2)
+    assert status.states()[0] == "offline_idle"
+
+
 def test_reading_status_never_marks_anything_as_sent():
     gossip, book = _node()
     gossip.receive(_record(ME, 1), now=NOW)
