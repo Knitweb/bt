@@ -114,7 +114,11 @@ eligible asset profiles, a configured settlement adapter, an audit or formal
 verification reference, and configured chain receipt and confirmation checks. Signed
 dry-run orders may be accepted without those production artifacts, but must be labelled
 as dry-run: `BtMarket.order_mode` is `real_funds` only for an order accepted by
-`submit_real_funds_order`.
+`submit_real_funds_order`. A label never changes from `signed_dry_run` to
+`real_funds`: `submit_real_funds_order` refuses an order whose ID, the canonical hash
+of its content, the market already holds as a signed dry-run, so signing the same
+content again does not help. A real-funds order is newly signed, with a new ID, and
+submitted through the gate.
 
 ### I10: Source And Event Availability
 

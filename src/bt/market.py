@@ -44,12 +44,22 @@ class BtMarket:
         )
         if not report.real_funds_ready:
             raise ValueError(report.explain())
+        if signed_order.order_id in self.orderbook and self.order_mode(signed_order.order_id) == SIGNED_DRY_RUN:
+            raise ValueError(
+                f"order {signed_order.order_id} is already booked as a signed dry-run and stays one; "
+                "sign a new order to submit real funds"
+            )
         order_id = self.submit_order(signed_order, now=now)
         self._real_funds_orders.add(order_id)
         return order_id
 
     def order_mode(self, order_id: str) -> str:
-        """``real_funds`` only for an order accepted by ``submit_real_funds_order``; any other is a signed dry-run."""
+        """``real_funds`` only for an order accepted by ``submit_real_funds_order``; any other is a signed dry-run.
+
+        An order booked as a signed dry-run keeps that label: ``submit_real_funds_order``
+        refuses its order ID, the canonical hash of the order content, so the same
+        content signed again is refused too.
+        """
         return REAL_FUNDS if order_id in self._real_funds_orders else SIGNED_DRY_RUN
 
     def readiness_report(

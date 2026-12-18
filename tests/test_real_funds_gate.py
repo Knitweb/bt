@@ -140,9 +140,14 @@ def _via_order_book(market: BtMarket, order: SignedOrder) -> None:
     market.orderbook.add(order, now=101)
 
 
-@pytest.mark.parametrize("entry", [_via_submit_order, _via_envelope, _via_order_book], ids=["submit_order", "ingest_envelope", "orderbook.add"])
+ENTRIES = pytest.mark.parametrize(
+    "entry", [_via_submit_order, _via_envelope, _via_order_book], ids=["submit_order", "ingest_envelope", "orderbook.add"],
+)
+
+
+@ENTRIES
 def test_i9_other_entry_points_accept_only_dry_run_orders(test_networks, entry):
-    """No other way into the book labels an order real-funds; the gate still decides afterwards."""
+    """No other way into the book labels an order real-funds, and the gate never relabels it later."""
     evidence = {"settlement_contract": GOOD_CONTRACT, "audit_reference": GOOD_AUDIT, "receipt_checks": GOOD_RECEIPTS}
     for base, quote in itertools.product(SIDES, SIDES):
         market, order = _market(Pair(_asset("B", *base), _asset("Q", *quote)))
@@ -155,8 +160,46 @@ def test_i9_other_entry_points_accept_only_dry_run_orders(test_networks, entry):
                 market.submit_real_funds_order(order, **evidence, now=101)
             assert market.order_mode(order.order_id) == SIGNED_DRY_RUN
         else:
-            market.submit_real_funds_order(order, **evidence, now=101)
-            assert market.order_mode(order.order_id) == REAL_FUNDS
+            with pytest.raises(ValueError, match="already booked as a signed dry-run"):
+                market.submit_real_funds_order(order, **evidence, now=101)
+            assert market.order_mode(order.order_id) == SIGNED_DRY_RUN
+
+
+READY_EVIDENCE = {"settlement_contract": GOOD_CONTRACT, "audit_reference": GOOD_AUDIT, "receipt_checks": GOOD_RECEIPTS}
+
+
+def _ready_market() -> tuple[BtMarket, SignedOrder]:
+    market, order = _market(Pair(_asset("B", "lock-a", "eligible"), _asset("Q", "lock-a", "eligible")))
+    assert market.readiness_report(mode=REAL_FUNDS, **READY_EVIDENCE).real_funds_ready
+    return market, order
+
+
+@ENTRIES
+def test_i9_a_dry_run_order_is_never_relabelled_real_funds(test_networks, entry):
+    """Owner decision on #134: the same order ID or the same content signed again is refused; the label stays."""
+    market, order = _ready_market()
+    entry(market, order)
+    same_content = SignedOrder.sign(Order.from_dict(order.order.to_dict()), MAKER)
+    for attempt in (order, same_content):
+        assert attempt.order_id == order.order_id
+        with pytest.raises(ValueError, match="already booked as a signed dry-run"):
+            market.submit_real_funds_order(attempt, **READY_EVIDENCE, now=101)
+        assert market.order_mode(order.order_id) == SIGNED_DRY_RUN
+    assert [held.order_id for held in market.orderbook.open_orders()] == [order.order_id]
+
+
+@ENTRIES
+def test_i9_a_newly_signed_order_with_identical_terms_goes_through_the_gate(test_networks, entry):
+    """Same maker, pair, side, price and quantity, but a new nonce: a new order ID, so the gate decides normally."""
+    market, order = _ready_market()
+    entry(market, order)
+    fresh = SignedOrder.sign(dataclasses.replace(order.order, nonce="i9-real"), MAKER)
+    assert fresh.order_id != order.order_id
+    assert market.submit_real_funds_order(fresh, **READY_EVIDENCE, now=101) == fresh.order_id
+    assert market.order_mode(fresh.order_id) == REAL_FUNDS
+    assert market.order_mode(order.order_id) == SIGNED_DRY_RUN
+    assert market.submit_real_funds_order(fresh, **READY_EVIDENCE, now=101) == fresh.order_id  # resubmitting stays real-funds
+    assert market.order_mode(fresh.order_id) == REAL_FUNDS
 
 
 def test_i9_a_ready_market_refuses_an_order_it_does_not_accept_as_dry_run(test_networks):
