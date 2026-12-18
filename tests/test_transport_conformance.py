@@ -71,7 +71,7 @@ def _assert_rejected_without_trace(raw: bytes, genuine: SignedMessage) -> None:
     store = _store(rate_limit=1)
     assert _receive(store, raw) is None, raw
     assert _held(store) == {}
-    store.ingest(genuine)
+    assert store.ingest(genuine) is genuine.supported
     assert _held(store) == {genuine.message_id: frame(genuine)}
 
 
@@ -162,8 +162,8 @@ def test_a_fully_re_signed_message_belongs_to_the_relay_not_the_author(version):
     store = _store(rate_limit=1)
     forged = _receive(store, _relay_edit(genuine, sender=RELAY_ID, public_key=RELAY.public_hex, sign_with=RELAY))
     assert forged is not None and forged.sender == RELAY_ID != genuine.sender
-    assert forged.message_id != genuine.message_id and genuine.message_id not in _held(store)
-    store.ingest(genuine)
+    assert forged.message_id != genuine.message_id and set(_held(store)) == {forged.message_id}
+    assert store.ingest(genuine) is genuine.supported
     assert _held(store)[genuine.message_id] == frame(genuine)
 
 
@@ -191,8 +191,8 @@ def test_a_message_id_that_does_not_match_the_content_is_rejected(version):
     _assert_rejected_without_trace(canonical_bytes({**genuine.to_dict(), "message_id": other.message_id}), genuine)
 
 
-def _without(message: SignedMessage, key: str) -> bytes:
-    return canonical_bytes({name: value for name, value in message.to_dict().items() if name != key})
+def _without(message: SignedMessage, *keys: str) -> bytes:
+    return canonical_bytes({name: value for name, value in message.to_dict().items() if name not in keys})
 
 
 def _removed(key: str) -> Callable[[SignedMessage], list[bytes]]:
@@ -201,8 +201,8 @@ def _removed(key: str) -> Callable[[SignedMessage], list[bytes]]:
 
 TRUNCATIONS: dict[str, Callable[[SignedMessage], list[bytes]]] = {
     "every proper prefix of the frame": lambda m: [frame(m)[:end] for end in range(len(frame(m)))],
-    **{f"{key} removed": _removed(key) for key in ("created_at", "message_type", "nonce", "payload", "public_key", "sender", "signature")},
-    "protocol removed from a relay-only frame": lambda m: [_without(GENUINE[2], "protocol")],
+    **{f"{key} removed": _removed(key) for key in ("created_at", "message_type", "nonce", "payload", "protocol", "public_key", "sender", "signature")},
+    "protocol and message_id removed": lambda m: [_without(m, "protocol", "message_id")],
     "signature shortened by one byte": lambda m: [_relay_edit(m, signature=m.signature[:-2])],
     "signature emptied": lambda m: [_relay_edit(m, signature="")],
     "public key shortened by one byte": lambda m: [_relay_edit(m, public_key=m.public_key[:-2])],
@@ -214,9 +214,10 @@ TRUNCATIONS: dict[str, Callable[[SignedMessage], list[bytes]]] = {
 }
 
 
+@VERSIONS
 @pytest.mark.parametrize("case", TRUNCATIONS)
-def test_truncating_a_frame_or_a_field_is_rejected(case):
-    genuine = GENUINE[2] if case.startswith("protocol") else GENUINE[1]
+def test_truncating_a_frame_or_a_field_is_rejected(case, version):
+    genuine = GENUINE[version]
     for raw in TRUNCATIONS[case](genuine):
         _assert_rejected_without_trace(raw, genuine)
 
@@ -250,7 +251,7 @@ def test_a_replay_is_a_no_op_and_spends_no_quota(case, tmp_path):
     if case == "after the author was evicted from the peer table":
         options["max_peers"] = 1
     store = _store(**options)
-    store.ingest(genuine)
+    assert store.ingest(genuine) is genuine.supported
     if case == "after the author's nonce was evicted":
         assert store.ingest(_signed(nonce="conformance-2")) is True
     if case == "after the author was evicted from the peer table":
@@ -258,6 +259,7 @@ def test_a_replay_is_a_no_op_and_spends_no_quota(case, tmp_path):
     if case == "after a restart from the log":
         store = _store(**options)
     before = (_held(store), options["log_path"].read_bytes())
+    assert before[0][genuine.message_id] == frame(genuine)
     replays = [frame(genuine), _without(genuine, "message_id"), json.dumps(genuine.to_dict(), indent=1).encode()]
     for raw in replays * 3:
         assert store.ingest(SignedMessage.from_dict(json.loads(raw))) is False
@@ -304,10 +306,7 @@ RELAY_SCHEDULES: dict[str, Callable[[tuple[SignedMessage, ...]], list[bytes]]] =
 @pytest.mark.parametrize("schedule", RELAY_SCHEDULES)
 def test_relay_order_duplicates_drops_and_forgeries_never_change_what_a_node_holds(schedule, tmp_path):
     """Swapping one relay for another yields the same held frames and, after restart, the same state."""
-    reference = _store()
-    for message in TRAFFIC:
-        reference.ingest(message)
-    expected = _held(reference)
+    expected = {message.message_id: frame(message) for message in TRAFFIC}
     log = tmp_path / "bt.jsonl"
     node = _store(log_path=log)
     for raw in RELAY_SCHEDULES[schedule](TRAFFIC):
