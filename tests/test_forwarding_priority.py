@@ -105,6 +105,25 @@ def test_a_flood_of_critical_messages_cannot_starve_normal_ones():
     assert normal[0].message_id in store.forward_order(4)
 
 
+def test_repeated_one_message_contacts_with_one_peer_still_reach_normal_messages():
+    normal = [_message(1_000 + index) for index in range(5)]
+    store = _store([*normal, *(_message(index, critical=True) for index in range(100))])
+    sent: list[str] = []
+    for _ in range(20):
+        sent.extend(store.forward_order(1, exclude=sent))
+    assert tuple(sent) == store.forward_order(20)
+    assert [sent.index(key) + 1 for key in _ids(normal)] == [4, 8, 12, 16, 20]
+
+
+def test_exclude_skips_what_the_peer_has_and_keeps_the_rest_in_place():
+    store = _store([*(_message(index, critical=index % 2 == 0) for index in range(12))])
+    full = store.forward_order()
+    peer_has = set(full[1::3]) | {"btmsg_" + "f" * 32}
+    assert store.forward_order(exclude=peer_has) == tuple(key for key in full if key not in peer_has)
+    assert store.forward_order(2, exclude=peer_has) == tuple(key for key in full if key not in peer_has)[:2]
+    assert store.forward_order(exclude=full) == ()
+
+
 @pytest.mark.parametrize(("critical_count", "normal_count"), [(100, 5), (5, 100), (12, 12), (2, 9), (0, 7), (7, 0)])
 def test_quota_bounds_starvation_and_wastes_no_slot(critical_count, normal_count):
     critical = [_message(index, critical=True) for index in range(critical_count)]

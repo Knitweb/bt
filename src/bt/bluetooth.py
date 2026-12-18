@@ -16,7 +16,7 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Iterable, Protocol
 
 from .canonical import canonical_bytes, record_id
 from .keys import Keypair, verify
@@ -290,7 +290,9 @@ class MessageStore:
         self.expire(now=now)
         return tuple(sorted(self._relay))
 
-    def forward_order(self, budget: int | None = None, *, now: int | None = None) -> tuple[str, ...]:
+    def forward_order(
+        self, budget: int | None = None, *, exclude: Iterable[str] = (), now: int | None = None,
+    ) -> tuple[str, ...]:
         """IDs of every message to forward, in transmit order, at most ``budget``.
 
         Covers ``inventory()`` and the unexpired ``relay_inventory()``. Within a
@@ -298,15 +300,21 @@ class MessageStore:
         message ID. Classes take turns by ``FORWARD_QUOTA``, critical first. The
         order depends only on signed content, so nodes holding the same messages
         pick the same order, and a smaller budget picks a prefix of a larger one.
-        Priority changes only this order: never verification, dedup or replay
-        state.
+
+        ``exclude`` holds IDs the peer already has, such as those sent in earlier
+        contacts. They are skipped but keep their places, so repeated short
+        contacts with one peer walk the same order and the quota bound holds
+        across contacts. Priority changes only this order: never verification,
+        dedup or replay state.
         """
         if budget is not None and (type(budget) is not int or budget < 0):
             raise ValueError("budget must be a non-negative integer")
+        skip = frozenset(exclude)
         self.expire(now=now)
         queues: list[list[str]] = [[] for _ in FORWARD_QUOTA]
-        for message in sorted((*self._messages.values(), *self._relay.values()), key=lambda item: (item.created_at, item.message_id)):
-            queues[priority_class(message)].append(message.message_id)
+        held = sorted((*self._messages.items(), *self._relay.items()), key=lambda item: (item[1].created_at, item[0]))
+        for message_id, message in held:
+            queues[priority_class(message)].append(message_id)
         order: list[str] = []
         cursors = [0] * len(queues)
         while any(cursor < len(queue) for cursor, queue in zip(cursors, queues)):
@@ -314,7 +322,8 @@ class MessageStore:
                 taken = queues[index][cursors[index]:cursors[index] + share]
                 order.extend(taken)
                 cursors[index] += len(taken)
-        return tuple(order if budget is None else order[:budget])
+        picked = [message_id for message_id in order if message_id not in skip]
+        return tuple(picked if budget is None else picked[:budget])
 
     def get(self, message_id: str, *, now: int | None = None) -> SignedMessage | None:
         message = self._messages.get(message_id)
