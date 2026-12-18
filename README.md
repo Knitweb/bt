@@ -90,6 +90,7 @@ carried only as payload bytes with explicit schema and encoding metadata.
 - `docs/DECENTRALIZED_MARKET_CORRECTNESS.md` defines the next correctness and UX targets.
 - `docs/SOVEREIGN_DISTRIBUTION.md` explains how BT survives loss of GitHub as a platform.
 - `docs/SOVEREIGN_RELEASE_CHECKLIST.md` lists what a release must pass before it counts as sovereign-distributable.
+- `docs/BLE_MESH_TRANSPORT.md` explains the BLE mesh transport's identity binding and states plainly what still needs real BLE hardware to verify.
 - `docs/memorials/` preserves Wayback front-page memorials for Intersango, Cryptsy,
   and Mt. Gox as design warnings against custodial exchange failure modes.
 - `docs/legacy/` reconstructs the older EURBT exchange design from recovered
