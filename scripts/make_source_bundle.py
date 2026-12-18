@@ -61,28 +61,44 @@ def sha256_file(path: Path) -> str:
 
 
 def source_tarball(repo: Path, commit: str, prefix: str, mtime: int) -> bytes:
-    """The tracked tree of ``commit`` as a tar whose bytes depend only on that commit."""
-    archive = subprocess.check_output(["git", "-C", str(repo), "archive", "--format=tar", commit])
-    members: list[tuple[tarfile.TarInfo, bytes]] = []
-    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as source:
-        for member in source:
-            if not (member.isfile() or member.issym()):
-                continue  # directories are implied by the paths; git archive adds no other kind
-            info = tarfile.TarInfo(prefix + member.name)
+    """The tracked tree of ``commit`` as a tar whose bytes depend only on that commit.
+
+    File contents are the raw Git blobs. ``git archive`` is not used: it applies
+    line-ending settings such as ``core.autocrlf`` (on by default in Git for
+    Windows) and ``.git/info/attributes``, which differ between machines.
+    """
+    git_cmd = ["git", "-C", str(repo)]
+    listing = subprocess.check_output([*git_cmd, "ls-tree", "-r", "-z", "--full-tree", commit])
+    entries = []
+    for record in filter(None, listing.split(b"\0")):
+        meta, path = record.split(b"\t", 1)
+        mode, kind, sha = meta.split()
+        if kind == b"blob":  # a submodule is a commit, not part of this tree's source
+            entries.append((path.decode(), mode, sha))
+    batch = subprocess.run(
+        [*git_cmd, "cat-file", "--batch"], input=b"".join(sha + b"\n" for _, _, sha in entries),
+        check=True, capture_output=True,
+    ).stdout
+    output = io.BytesIO()
+    with tarfile.open(fileobj=output, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        position = 0
+        blobs = []
+        for path, mode, _ in entries:
+            header_end = batch.index(b"\n", position)
+            size = int(batch[position:header_end].split()[2])
+            blobs.append((path, mode, batch[header_end + 1:header_end + 1 + size]))
+            position = header_end + 1 + size + 1
+        for path, mode, data in sorted(blobs, key=lambda blob: blob[0].encode()):
+            info = tarfile.TarInfo(prefix + path)
             info.mtime = mtime
             info.uid = info.gid = 0
             info.uname = info.gname = ""
-            if member.issym():
-                info.type, info.linkname, info.mode, data = tarfile.SYMTYPE, member.linkname, 0o777, b""
+            if mode == b"120000":
+                info.type, info.linkname, info.mode = tarfile.SYMTYPE, data.decode(), 0o777
+                tar.addfile(info)
             else:
-                data = source.extractfile(member).read()
-                info.size, info.mode = len(data), 0o755 if member.mode & 0o111 else 0o644
-            members.append((info, data))
-    members.sort(key=lambda item: item[0].name.encode())
-    output = io.BytesIO()
-    with tarfile.open(fileobj=output, mode="w", format=tarfile.PAX_FORMAT) as tar:
-        for info, data in members:
-            tar.addfile(info, io.BytesIO(data) if info.isfile() else None)
+                info.size, info.mode = len(data), 0o755 if mode == b"100755" else 0o644
+                tar.addfile(info, io.BytesIO(data))
     return output.getvalue()
 
 

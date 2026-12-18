@@ -87,6 +87,8 @@ def test_tarball_hash_depends_on_the_commit_only(repo, tmp_path):
     (clone / "__pycache__").mkdir()
     (clone / "__pycache__" / "core.cpython-312.pyc").write_bytes(b"junk")
     (clone / "src" / "bt" / "core.py").write_text("VALUE = 2\n")  # uncommitted edit
+    _git(clone, "config", "core.autocrlf", "true")  # the Git for Windows default
+    (clone / ".git" / "info" / "attributes").write_text("* text eol=crlf\n")
     with pytest.raises(subprocess.CalledProcessError) as refused:
         _build(clone, tmp_path / "dirty")
     assert "dirty working tree" in refused.value.stderr
