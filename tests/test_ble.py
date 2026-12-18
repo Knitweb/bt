@@ -418,7 +418,7 @@ def test_an_offline_capture_hops_over_ble_survives_restarts_and_lands_byte_ident
     asyncio.run(run_until(lambda: record.message_id in device_b.gossip.store.inventory(), device_a, device_b))
     air.unlink("A", "B")
 
-    clock[0] += 3 * 3_600  # B carries the record for hours, well past the 300 s max_age window
+    clock[0] += 3 * 3_600  # B carries the record for hours: only relay_ttl bounds its age, never a freshness window
     device_b = node("B")  # restart from its log
     device_c = node("C")
     air.link("B", "C")
