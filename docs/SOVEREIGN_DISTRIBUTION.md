@@ -82,13 +82,18 @@ Operational target:
 
 ### L4: Content-Addressed Release Artifacts
 
-Each release should include a Git bundle and manifest:
+Each release should include a reproducible source tarball, a Git bundle, a
+manifest and a checksum file:
 
 ```bash
 python scripts/make_source_bundle.py
 git bundle verify dist/bt-<commit>.bundle
 git clone dist/bt-<commit>.bundle bt-restored
 ```
+
+The tarball's bytes depend only on the commit, so a second machine can
+rebuild it and must get the same SHA-256. The bundle carries the full history,
+but its bytes depend on the Git version.
 
 Publish the bundle and manifest through multiple routes:
 
@@ -114,33 +119,25 @@ Use Software Heritage for long-term public archival:
 
 Every major release should have an emergency kit:
 
-- `bt-<commit>.bundle`;
-- `bt-<commit>.manifest.json`;
-- SHA-256 hash printed in the release notes;
+- `bt-<commit>.tar`, `bt-<commit>.bundle` and `bt-<commit>.manifest.json`;
+- `bt-<commit>.sha256` and its signature;
+- the tarball SHA-256 printed in the release notes;
 - maintainer public keys;
 - a short restore runbook.
 
 Recovery:
 
 ```bash
-sha256sum bt-<commit>.bundle
-git bundle verify bt-<commit>.bundle
+sha256sum -c bt-<commit>.sha256
 git clone bt-<commit>.bundle bt
+git -C bt bundle verify ../bt-<commit>.bundle
 git -C bt fsck --strict
 ```
 
 ## Release Checklist
 
-Before calling a BT release sovereign-distributable:
-
-- [ ] all tests pass from a clean clone;
-- [ ] the release commit or tag is signed by a known maintainer;
-- [ ] `scripts/make_source_bundle.py` produced a bundle and manifest;
-- [ ] the bundle hash is published outside GitHub;
-- [ ] at least two non-GitHub Git mirrors have the same commit;
-- [ ] at least one P2P route is announced;
-- [ ] the release is submitted to Software Heritage or another public archive;
-- [ ] the website links to non-GitHub recovery instructions.
+The checklist, with a command for every check, is
+[SOVEREIGN_RELEASE_CHECKLIST.md](SOVEREIGN_RELEASE_CHECKLIST.md).
 
 ## Current BT Gaps
 

@@ -85,6 +85,7 @@ carried only as payload bytes with explicit schema and encoding metadata.
 - `docs/PULSE_READINESS.md` explains what is still blocking real PULSE trading.
 - `docs/DECENTRALIZED_MARKET_CORRECTNESS.md` defines the next correctness and UX targets.
 - `docs/SOVEREIGN_DISTRIBUTION.md` explains how BT survives loss of GitHub as a platform.
+- `docs/SOVEREIGN_RELEASE_CHECKLIST.md` lists what a release must pass before it counts as sovereign-distributable.
 - `docs/memorials/` preserves Wayback front-page memorials for Intersango, Cryptsy,
   and Mt. Gox as design warnings against custodial exchange failure modes.
 - `docs/legacy/` reconstructs the older EURBT exchange design from recovered

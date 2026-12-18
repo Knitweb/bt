@@ -1,15 +1,47 @@
+"""Build a BT release kit that can be verified and restored without GitHub (#116).
+
+From the commit at HEAD this writes, into ``--output-dir`` (default ``dist``):
+
+- ``bt-<commit>.tar``: the source tree of the commit, byte-reproducible on any
+  machine. Entries are sorted by path; every mtime is the commit time; uid and
+  gid are 0 with empty owner names; modes are 0644 or 0755; there is no
+  ``.git`` and nothing untracked. Its SHA-256 is the hash a second machine
+  must reproduce. It is not compressed, because compressors differ in output
+  between builds of zlib.
+- ``bt-<commit>.bundle``: a Git bundle with HEAD, the current branch and tags,
+  for a full clone with history. Its bytes depend on the Git version, so it
+  is checked with ``git bundle verify`` and the commit hash, not by hash alone.
+- ``bt-<commit>.manifest.json``: commit, tree, hashes, recovery routes and
+  restore commands. It records nothing about the machine that built it.
+- ``bt-<commit>.sha256``: the three files above in ``sha256sum -c`` format.
+
+``--sign-command`` runs a signing tool of the operator's choice with the
+``.sha256`` path as its last argument; this script never reads a key.
+"""
+
 from __future__ import annotations
 
 import argparse
-import datetime as dt
 import hashlib
+import io
 import json
+import shlex
 import subprocess
+import tarfile
 from pathlib import Path
 
+NON_GITHUB_ROUTES_TO_ADD = [
+    "Knitweb-owned Forgejo mirror",
+    "bare SSH mirror",
+    "Radicle repository ID",
+    "IPFS CID with multiple pins",
+    "BitTorrent info hash with web seeds",
+    "Software Heritage SWHID",
+]
 
-def run_git(args: list[str]) -> str:
-    return subprocess.check_output(["git", *args], text=True).strip()
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
 
 
 def sha256_file(path: Path) -> str:
@@ -20,101 +52,130 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def remote_rows() -> list[dict[str, str]]:
-    rows: list[dict[str, str]] = []
-    output = run_git(["remote", "-v"])
-    for line in output.splitlines():
-        parts = line.split()
-        if len(parts) != 3:
-            continue
-        rows.append({"name": parts[0], "url": parts[1], "mode": parts[2].strip("()")})
-    return rows
-
-
-def is_tagged_head() -> bool:
-    result = subprocess.run(
-        ["git", "describe", "--tags", "--exact-match", "HEAD"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    return result.returncode == 0
+def source_tarball(repo: Path, commit: str, prefix: str, mtime: int) -> bytes:
+    """The tracked tree of ``commit`` as a tar whose bytes depend only on that commit."""
+    archive = subprocess.check_output(["git", "-C", str(repo), "archive", "--format=tar", commit])
+    members: list[tuple[tarfile.TarInfo, bytes]] = []
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as source:
+        for member in source:
+            if not (member.isfile() or member.issym()):
+                continue  # directories are implied by the paths; git archive adds no other kind
+            info = tarfile.TarInfo(prefix + member.name)
+            info.mtime = mtime
+            info.uid = info.gid = 0
+            info.uname = info.gname = ""
+            if member.issym():
+                info.type, info.linkname, info.mode, data = tarfile.SYMTYPE, member.linkname, 0o777, b""
+            else:
+                data = source.extractfile(member).read()
+                info.size, info.mode = len(data), 0o755 if member.mode & 0o111 else 0o644
+            members.append((info, data))
+    members.sort(key=lambda item: item[0].name.encode())
+    output = io.BytesIO()
+    with tarfile.open(fileobj=output, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        for info, data in members:
+            tar.addfile(info, io.BytesIO(data) if info.isfile() else None)
+    return output.getvalue()
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Create a self-contained BT Git bundle and release manifest."
-    )
-    parser.add_argument("--output-dir", default="dist", help="directory for bundle output")
+    parser = argparse.ArgumentParser(description="Create a reproducible BT source tarball, Git bundle and manifest.")
+    parser.add_argument("--repo", default=".", help="Git work tree to release (default: current directory)")
+    parser.add_argument("--output-dir", default="dist", help="directory for the release kit")
     parser.add_argument(
-        "--allow-dirty",
-        action="store_true",
-        help="allow bundle creation when the working tree has uncommitted changes",
+        "--allow-dirty", action="store_true",
+        help="allow uncommitted changes; the kit is still built from HEAD only",
+    )
+    parser.add_argument(
+        "--mirror", action="append", default=[], metavar="URL",
+        help="a Git mirror or other route that holds this commit; repeatable",
+    )
+    parser.add_argument(
+        "--sign-command", metavar="CMD",
+        help="signing tool to run with the .sha256 path as its last argument, e.g. 'ssh-keygen -Y sign -n file -f KEY'",
     )
     args = parser.parse_args(argv)
+    repo = Path(args.repo)
 
-    status = run_git(["status", "--porcelain"])
-    if status and not args.allow_dirty:
-        raise SystemExit(
-            "refusing to bundle a dirty working tree; commit changes or pass --allow-dirty"
-        )
+    if git(repo, "status", "--porcelain") and not args.allow_dirty:
+        raise SystemExit("refusing to bundle a dirty working tree; commit changes or pass --allow-dirty")
 
-    commit = run_git(["rev-parse", "HEAD"])
-    branch = run_git(["branch", "--show-current"]) or "detached"
-    tag = run_git(["describe", "--tags", "--exact-match", "HEAD"]) if is_tagged_head() else None
-    git_version = subprocess.check_output(["git", "--version"], text=True).strip()
+    commit = git(repo, "rev-parse", "HEAD")
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    commit_time = int(git(repo, "show", "-s", "--format=%ct", "HEAD"))
+    tags = git(repo, "tag", "--points-at", "HEAD").split()
+    branch = git(repo, "branch", "--show-current")
+    name = f"bt-{commit[:12]}"
 
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    bundle = output_dir / f"bt-{commit[:12]}.bundle"
-    manifest = output_dir / f"bt-{commit[:12]}.manifest.json"
+    tar_path = output_dir / f"{name}.tar"
+    bundle_path = output_dir / f"{name}.bundle"
+    manifest_path = output_dir / f"{name}.manifest.json"
+    sums_path = output_dir / f"{name}.sha256"
 
+    tar_path.write_bytes(source_tarball(repo, commit, f"{name}/", commit_time))
+    refs = ["HEAD", *([f"refs/heads/{branch}"] if branch else []), "--tags"]
     subprocess.check_call(
-        ["git", "bundle", "create", str(bundle), "HEAD", "--branches", "--tags"]
+        ["git", "-C", str(repo), "-c", "pack.threads=1", "bundle", "create", "-q", str(bundle_path.resolve()), *refs]
     )
-    bundle_hash = sha256_file(bundle)
+    bundle_heads = sorted(git(repo, "bundle", "list-heads", str(bundle_path.resolve())).splitlines())
 
-    manifest_data = {
+    manifest = {
         "project": "BT",
         "repository": "Knitweb/bt",
-        "created_at": dt.datetime.now(dt.UTC).isoformat(),
-        "branch": branch,
         "head_commit": commit,
-        "tag": tag,
-        "dirty_worktree_allowed": bool(args.allow_dirty),
-        "git_version": git_version,
-        "bundle": {
-            "path": str(bundle),
-            "sha256": bundle_hash,
-            "bytes": bundle.stat().st_size,
+        "tree": tree,
+        "commit_time": commit_time,
+        "tags": sorted(tags),
+        "source_tarball": {
+            "file": tar_path.name,
+            "sha256": sha256_file(tar_path),
+            "bytes": tar_path.stat().st_size,
+            "prefix": f"{name}/",
+            "reproducible": True,
         },
-        "remotes": remote_rows(),
-        "included_refs": ["HEAD", "local branches", "tags"],
+        "bundle": {
+            "file": bundle_path.name,
+            "sha256": sha256_file(bundle_path),
+            "bytes": bundle_path.stat().st_size,
+            "heads": bundle_heads,
+            "reproducible": False,
+        },
+        "recovery_routes": [
+            {"route": "git bundle file", "locator": bundle_path.name, "github": False},
+            {"route": "source tarball file", "locator": tar_path.name, "github": False},
+            *({"route": "mirror", "locator": url, "github": "github.com" in url.lower()} for url in sorted(set(args.mirror))),
+        ],
         "authority_rule": [
             "Verify the commit hash.",
             "Verify the signed tag when present.",
             "Verify the bundle SHA-256.",
+            "Reproduce the source tarball SHA-256 from the commit on a second machine.",
             "Recover from any mirror or bundle with matching Git objects.",
         ],
         "restore_commands": [
-            f"git bundle verify {bundle}",
-            f"git clone {bundle} bt-restored",
+            f"sha256sum -c {sums_path.name}",
+            f"git clone {bundle_path.name} bt-restored",
+            f"git -C bt-restored bundle verify ../{bundle_path.name}",
             "git -C bt-restored fsck --strict",
+            f"git -C bt-restored checkout {commit}",
+            f"tar -xf {tar_path.name}",
         ],
-        "non_github_routes_to_add": [
-            "Knitweb-owned Forgejo mirror",
-            "bare SSH mirror",
-            "Radicle repository ID",
-            "IPFS CID with multiple pins",
-            "BitTorrent info hash with web seeds",
-            "Software Heritage SWHID",
-        ],
+        "non_github_routes_to_add": NON_GITHUB_ROUTES_TO_ADD,
     }
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
 
-    manifest.write_text(json.dumps(manifest_data, indent=2, sort_keys=True) + "\n")
-    print(f"bundle: {bundle}")
-    print(f"sha256: {bundle_hash}")
-    print(f"manifest: {manifest}")
+    files = sorted((tar_path, bundle_path, manifest_path), key=lambda path: path.name)
+    sums_path.write_text("".join(f"{sha256_file(path)}  {path.name}\n" for path in files))
+    if args.sign_command:
+        subprocess.check_call([*shlex.split(args.sign_command), str(sums_path)])
+
+    print(f"source tarball: {tar_path}")
+    print(f"sha256: {manifest['source_tarball']['sha256']}")
+    print(f"bundle: {bundle_path}")
+    print(f"manifest: {manifest_path}")
+    print(f"checksums: {sums_path}")
     return 0
 
 
