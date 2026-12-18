@@ -18,6 +18,15 @@
           <span><strong id="basketIndex">--</strong> basket</span>
           <span><strong id="trustFloor">--</strong> trust floor</span>
         </div>
+        <details class="mesh-status" id="meshStatus">
+          <summary>
+            <span id="meshBadge" class="mesh-line" role="status" aria-live="polite">
+              <span class="mesh-icon" aria-hidden="true">⊘</span>
+              <span class="mesh-text">Offline — nothing waiting to be sent</span>
+            </span>
+          </summary>
+          <ul id="meshDetails" class="mesh-details" aria-label="Network status details"></ul>
+        </details>
       </header>
 
       <section class="workspace">
@@ -64,6 +73,7 @@
             </label>
             <button type="submit">Sign Order</button>
           </form>
+          <ul id="ticketStatus" class="mesh-details ticket-status" role="status" aria-live="polite" aria-label="Your order"></ul>
 
           <div class="settlement">
             <h3>Settlement</h3>
@@ -159,6 +169,7 @@
         <a href="https://github.com/Knitweb/bt">GitHub</a>
       </footer>
     </main>
+    <script src="./mesh-status.js" defer></script>
     <script src="./app.js" defer></script>
   </body>
 </html>

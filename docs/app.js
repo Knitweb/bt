@@ -393,6 +393,41 @@ function renderTopline() {
   document.getElementById("trustFloor").textContent = `${minTrust}/100`;
 }
 
+const ORDER_STATES = ["sealed", "passed_on", "trial", "real_funds"];
+
+function meshCounts() {
+  // This page has no radio or relay link, so no device is nearby and every
+  // order signed here stays sealed on this device. The real-funds gate is
+  // closed in the sandbox, so every order is a signed dry-run. The browser
+  // key is P-256, so this device stays profileless on BT and shares no profile.
+  const own = state.orders.filter((order) => state.wallet && order.payload.maker === state.wallet.peer);
+  return { nearby: 0, relays: 0, pending: own.length, profile: false, sealed_orders: own.length, trial_orders: own.length };
+}
+
+function meshLine(item, node = document.createElement("li")) {
+  node.className = `mesh-line mesh-${item.tone}`;
+  node.dataset.state = item.state;
+  const icon = document.createElement("span");
+  icon.className = "mesh-icon";
+  icon.setAttribute("aria-hidden", "true");
+  icon.textContent = item.icon;
+  const text = document.createElement("span");
+  text.className = "mesh-text";
+  text.textContent = item.text;
+  node.replaceChildren(icon, text);
+  return node;
+}
+
+function renderMesh() {
+  const lang = document.documentElement.lang in BTMeshStatus.STRINGS ? document.documentElement.lang : "en";
+  const lines = BTMeshStatus.describe(meshCounts(), lang);
+  meshLine(lines[0], document.getElementById("meshBadge"));
+  document.getElementById("meshDetails").replaceChildren(...lines.map((item) => meshLine(item)));
+  document.getElementById("ticketStatus").replaceChildren(
+    ...lines.filter((item) => ORDER_STATES.includes(item.state)).map((item) => meshLine(item)),
+  );
+}
+
 function render() {
   matchOrders();
   renderTopline();
@@ -402,6 +437,7 @@ function render() {
   renderSafety();
   renderProofPanels();
   renderSettlement();
+  renderMesh();
   drawMarket();
 }
 
