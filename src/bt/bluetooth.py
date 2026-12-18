@@ -28,6 +28,9 @@ MESSAGE_TYPES = frozenset({
     "capability", "inventory", "want", "record", "chunk",
     "presence", "offer", "dm-invite", "dm-accept", "dm-ciphertext",
 })
+DEFAULT_RATE_LIMIT = 60
+DEFAULT_RATE_WINDOW = 60
+"""Default per-sender ingest limit: messages per window of seconds."""
 PRIORITY_CRITICAL = 0
 PRIORITY_NORMAL = 1
 FORWARD_QUOTA = (3, 1)
@@ -225,7 +228,7 @@ class MessageStore:
     """
 
     def __init__(
-        self, *, rate_limit: int = 60, rate_window: int = 60, nonce_capacity: int = 256,
+        self, *, rate_limit: int = DEFAULT_RATE_LIMIT, rate_window: int = DEFAULT_RATE_WINDOW, nonce_capacity: int = 256,
         max_peers: int = 256, clock: Callable[[], int] | None = None,
         relay_ttl: int = 86_400, log_path: str | os.PathLike[str] | None = None, fsync: bool = True,
     ) -> None:

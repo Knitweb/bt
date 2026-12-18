@@ -176,6 +176,56 @@ These rules sit on top of the frozen wire format and do not change it.
 - **Scope**: priority changes only transmit order. It never changes
   `verify()`, dedup, the replay cache, rate limits or the log.
 
+## Peer Descriptors and Discovery
+
+These rules sit on top of the frozen wire format and do not change it.
+
+- **Record**: a peer descriptor (`src/bt/descriptor.py`) is an ordinary `capability`
+  message. Its payload says who the signing node is and how to reach it. It is
+  gossiped, deduplicated, logged and ordered like every other message, so a node
+  that knows one bootstrap peer learns that peer's other peers in one sync.
+  Older v1 nodes relay it unchanged, because `capability` is already a v1 type.
+- **Binding**: `PeerBook.learn` keeps a descriptor only if all of these hold:
+  - the envelope verifies;
+  - `pubkey` is `{alg: "ed25519", key}` and `key` equals the envelope's `public_key`;
+  - `node_id` is the `did:key` of that key.
+
+  The envelope's `sender` is already bound to the same key. Anything else,
+  including a valid message signed by another key that names this node, is
+  dropped and never offered by `dial_candidates()`. Such a message is still an
+  ordinary message: the node stores and relays it, but never dials it.
+- **Versions**: a newer signed `created_at` replaces the held descriptor, and the
+  lower message ID breaks a tie. `prev` names the previous version's message ID
+  for audit. It is not enforced, because gossip may skip versions.
+- **Dialing**: `withdrawn` or `offline` takes a node off `dial_candidates()`. So
+  does a descriptor older than `DESCRIPTOR_TTL` (one day). A live node re-signs
+  before that.
+- **Profileless peers**: a node may publish no descriptor. It still relays,
+  because a receiver checks each message's author, never the relay that handed
+  it over. Every peer has `BASE_TRUST` and the default `MessageStore` limits,
+  with or without a descriptor. A descriptor makes a peer dialable and
+  attributable; it buys no extra trust or quota.
+
+The fields follow the browser light-node profile of Knitweb/pulse (`web/lightnode.js`,
+`docs/LIGHTNODE.md`). `tests/test_descriptor.py` round-trips the pulse Ed25519
+profile vector through this mapping and checks that BT derives the same
+`did:key`.
+
+| Pulse `node-profile` | BT descriptor | Note |
+|---|---|---|
+| `node_id` | `node_id` | The same `did:key` (`z6Mk…`) for the same Ed25519 key. |
+| `pubkey {alg, key}` | `pubkey {alg, key}` | Only `ed25519`: a BT envelope is Ed25519. A P-256 browser node stays profileless on BT and can still relay. |
+| `delegation` | `delegation` | The owner-DID delegation CID, or `null`. Carried as is; BT does not resolve it. |
+| `kind`, `platform`, `software`, `status` | same | `platform` holds only `brand` and `platform`. |
+| `jobs` | `jobs` | The same job classes, stored sorted. |
+| `budget` | `budget` | The same integers (`duty_pct`, `max_threads`). |
+| `created_at` (ms) | envelope `created_at` (s) | ms ÷ 1000. It is not repeated in the payload. |
+| `prev` (CBOR CID `bafy…`) | `prev` (`btmsg_…`) | The same role. A version chain lives in one network. |
+| — | `transports`, `features` | BT only: the addresses to dial, and the protocol features. |
+| `type`, `ns`, `version` | `message_type`, `protocol` | `capability` in `bt.bluetooth.v1`. |
+| `sig` over canonical CBOR | envelope `signature` over canonical JSON | Each network signs its own encoding; one key can sign both. |
+| `channel`, `schedule` | — | Not carried: these are local policy. |
+
 ## Non-Goals For This First Version
 
 - No real BT token issuance.
