@@ -31,6 +31,10 @@ MESSAGE_TYPES = frozenset({
 DEFAULT_RATE_LIMIT = 60
 DEFAULT_RATE_WINDOW = 60
 """Default per-sender ingest limit: messages per window of seconds."""
+RELAY_TTL = 86_400
+"""Default ``relay_ttl``: seconds a relayed message is kept after its signed ``created_at``."""
+MAX_RELAY_TTL = 7 * 86_400
+"""Hard maximum for ``relay_ttl``, so relay and mailbox storage is always garbage-collected."""
 PRIORITY_CRITICAL = 0
 PRIORITY_NORMAL = 1
 FORWARD_QUOTA = (3, 1)
@@ -183,6 +187,25 @@ def priority_class(message: SignedMessage) -> int:
     return PRIORITY_NORMAL
 
 
+def transmit_order(held: Iterable[tuple[str, SignedMessage]]) -> list[str]:
+    """Message IDs of ``(message_id, message)`` pairs in transmit order.
+
+    Within a ``priority_class``, older signed ``created_at`` goes first, then the
+    lower message ID. Classes take turns by ``FORWARD_QUOTA``, critical first.
+    """
+    queues: list[list[str]] = [[] for _ in FORWARD_QUOTA]
+    for message_id, message in sorted(held, key=lambda item: (item[1].created_at, item[0])):
+        queues[priority_class(message)].append(message_id)
+    order: list[str] = []
+    cursors = [0] * len(queues)
+    while any(cursor < len(queue) for cursor, queue in zip(cursors, queues)):
+        for index, share in enumerate(FORWARD_QUOTA):
+            taken = queues[index][cursors[index]:cursors[index] + share]
+            order.extend(taken)
+            cursors[index] += len(taken)
+    return order
+
+
 class RadioBridge(Protocol):
     """Minimal BLE backend contract; bytes are opaque BT protocol frames."""
 
@@ -216,8 +239,9 @@ class MessageStore:
 
     A relay-only message (a newer schema version) expires ``relay_ttl`` seconds
     after its signed ``created_at``, measured with ``now`` or the injected
-    clock. Expired relays leave ``relay_inventory``, ``get`` and, on
-    ``compact``, the log. Messages this node can interpret never expire.
+    clock; ``relay_ttl`` is at most ``MAX_RELAY_TTL``. Expired relays leave
+    ``relay_inventory``, ``get`` and, on ``compact``, the log. Messages this
+    node can interpret never expire.
 
     ``forward_order`` picks what to send in a short contact window: signed
     critical messages first, each class capped by ``FORWARD_QUOTA``.
@@ -230,7 +254,7 @@ class MessageStore:
     def __init__(
         self, *, rate_limit: int = DEFAULT_RATE_LIMIT, rate_window: int = DEFAULT_RATE_WINDOW, nonce_capacity: int = 256,
         max_peers: int = 256, clock: Callable[[], int] | None = None,
-        relay_ttl: int = 86_400, log_path: str | os.PathLike[str] | None = None, fsync: bool = True,
+        relay_ttl: int = RELAY_TTL, log_path: str | os.PathLike[str] | None = None, fsync: bool = True,
     ) -> None:
         for name, value in (
             ("rate_limit", rate_limit), ("rate_window", rate_window), ("nonce_capacity", nonce_capacity),
@@ -238,6 +262,8 @@ class MessageStore:
         ):
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{name} must be a positive integer")
+        if relay_ttl > MAX_RELAY_TTL:
+            raise ValueError("relay_ttl must not exceed MAX_RELAY_TTL")
         self.rate_limit = rate_limit
         self.rate_window = rate_window
         self.nonce_capacity = nonce_capacity
@@ -314,17 +340,7 @@ class MessageStore:
             raise ValueError("budget must be a non-negative integer")
         skip = frozenset(exclude)
         self.expire(now=now)
-        queues: list[list[str]] = [[] for _ in FORWARD_QUOTA]
-        held = sorted((*self._messages.items(), *self._relay.items()), key=lambda item: (item[1].created_at, item[0]))
-        for message_id, message in held:
-            queues[priority_class(message)].append(message_id)
-        order: list[str] = []
-        cursors = [0] * len(queues)
-        while any(cursor < len(queue) for cursor, queue in zip(cursors, queues)):
-            for index, share in enumerate(FORWARD_QUOTA):
-                taken = queues[index][cursors[index]:cursors[index] + share]
-                order.extend(taken)
-                cursors[index] += len(taken)
+        order = transmit_order((*self._messages.items(), *self._relay.items()))
         picked = [message_id for message_id in order if message_id not in skip]
         return tuple(picked if budget is None else picked[:budget])
 

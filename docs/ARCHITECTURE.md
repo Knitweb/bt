@@ -146,6 +146,9 @@ These rules sit on top of the frozen wire format and do not change it.
   expired relay leaves `relay_inventory()` and `get()`, and `ingest` refuses it
   again without spending quota. Messages this node can interpret never expire.
   The `max_age` acceptance window is unchanged.
+- **Hard maximum**: `relay_ttl` may not exceed `MAX_RELAY_TTL` (seven days). Relay
+  and mailbox storage is therefore always garbage-collected, however a node is
+  configured.
 - **Compaction**: `compact()` drops expired relays and atomically rewrites the log
   with the remaining lines, in order and byte for byte. After a restart from a
   compacted log the nonces of dropped relays are gone; those relays are expired,
@@ -261,6 +264,50 @@ profile vector through this mapping and checks that BT derives the same
 | `type`, `ns`, `version` | `message_type`, `protocol` | `capability` in `bt.bluetooth.v1`. |
 | `sig` over canonical CBOR | envelope `signature` over canonical JSON | Each network signs its own encoding; one key can sign both. |
 | `channel`, `schedule` | — | Not carried: these are local policy. |
+
+## Bluetooth Mailbox Relay
+
+These rules sit on top of the frozen wire format and do not change it.
+
+- **Addressing**: a `Mailbox` (`src/bt/mailbox.py`) holds mail for a peer that is
+  offline. Mail is a verified `bt.bluetooth.v1` message whose signed payload
+  names a `recipient`, the field the market beacon's direct messages already
+  use. The recipient comes only from signed content, so a relay cannot redirect
+  mail. Unaddressed messages, and relay-only newer versions whose payload this
+  node never interprets, are refused with ValueError and leave no trace.
+- **Replay**: when the recipient reconnects, `replay(recipient, budget)` returns
+  its mail in `forward_order`'s transmit order: priority classes, then
+  `FORWARD_QUOTA`, then age and message ID. It skips what the recipient's gossip
+  seen-set already holds, and marks what it returns there. Neither replay nor
+  `Gossip.outbox` then sends that mail to the same peer again, in either order.
+  The node sends `frame(message)`, which is the author's exact bytes, and the
+  recipient checks the author, never the mailbox. Delivery to the addressee is
+  the last hop, so `max_hops` never blocks it.
+- **Bounds**: mail is bounded per signed author (`quota`, default 32), per
+  recipient (256) and in total (4096). Over a bound the mailbox keeps the oldest
+  mail by signed `created_at`, then the lower message ID. For each bound on its
+  own, the kept set does not depend on arrival order.
+- **Profileless authors**: a peer without a descriptor deposits like any other
+  and gets the same default quota. A descriptor buys no extra quota (see Peer
+  Descriptors). The quota follows the signed sender, not the link peer that
+  handed the message over, because only the sender is authenticated.
+- **Expiry**: mail lives while the clock is within `relay_ttl` of its signed
+  `created_at`, either way, so a future date cannot stretch the hold. The TTL is
+  the store's `relay_ttl`, at most `MAX_RELAY_TTL`. Mail leaves only by expiry or
+  eviction, never by delivery; the seen-set is what stops a second delivery.
+  Expiry never touches the store: a message the node can
+  interpret stays in its inventory and log.
+- **Swapping mailboxes**: two mailboxes holding the same mail replay the same
+  frames in the same order. A recipient served by both drops the second copy by
+  message ID without spending quota. `tests/test_transport_conformance.py` runs
+  the transport-conformance attacks through deposit and replay.
+- **Scope**: mail is kept in memory and is not put in the gossip store. A node
+  that should also spread the mail by gossip calls `Gossip.receive` as well. The
+  recipient's identity at replay is the caller's word, as it is for
+  `Gossip.outbox`, so authenticate the link first. Replay uses the seen-set
+  keyed by the recipient's `bt:` sender ID, so a node that keys `Gossip` peers
+  another way (by BLE address, say) loses the dedup between replay and gossip;
+  the recipient then drops the second copy by message ID.
 
 ## Non-Goals For This First Version
 
