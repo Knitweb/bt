@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .actors import Actor, ActorRegistry
+from .bluetooth import clock_skew
 from .models import Pair, SignedOrder, Trade
 from .orderbook import OrderBook
 from .p2p import Envelope, PeerStore
@@ -12,8 +13,12 @@ from .trust import SignedAttestation, TrustBook
 
 
 class BtMarket:
-    def __init__(self, pair: Pair, trust_book: TrustBook | None = None, actor_registry: ActorRegistry | None = None) -> None:
+    def __init__(
+        self, pair: Pair, trust_book: TrustBook | None = None, actor_registry: ActorRegistry | None = None,
+        max_clock_skew: int | None = None,
+    ) -> None:
         self.pair = pair
+        self.max_clock_skew = clock_skew(max_clock_skew)
         self.orderbook = OrderBook(pair)
         self.trust_book = trust_book or TrustBook()
         self.actor_registry = actor_registry or ActorRegistry()
@@ -87,6 +92,10 @@ class BtMarket:
             raise ValueError("envelope signature is invalid")
         if envelope.envelope_id in self.peer_store:
             return False
+        # Like order expiry, the clock is the caller's: with ``now`` an envelope dated more than
+        # ``max_clock_skew`` ahead of it is refused (#79). How old it is is never the skew's business.
+        if now is not None and envelope.created_at - now > self.max_clock_skew:
+            raise ValueError("envelope is dated too far in the future")
 
         # SECURITY: bind the envelope sender to the inner payload's authority.
         # The envelope signature (→ sender) and the inner order/attestation signature

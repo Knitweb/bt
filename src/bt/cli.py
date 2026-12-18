@@ -17,7 +17,9 @@ from .models import BUY, SELL, Asset, Order, Pair, SignedOrder
 from .p2p import Envelope
 from .readiness import REAL_FUNDS, SIGNED_DRY_RUN
 from .trust import Attestation, SignedAttestation
-from .bluetooth import MessageStore, SignedMessage, bluetooth_peer_id
+from .bluetooth import (
+    CLOCK_SKEW_ENV, MAX_CLOCK_SKEW, MessageStore, SignedMessage, bluetooth_peer_id, clock_skew,
+)
 from .descriptor import PeerBook, PeerDescriptor
 from .gossip import Gossip
 from .mailbox import Mailbox
@@ -232,11 +234,13 @@ def serve_status_demo(port: int, docs: str | None, interval: float = 2.0) -> int
     return 0
 
 
-def run_sync(log: str, sources: list[str], *, now: int | None, max_age: int, apply: bool) -> int:
+def run_sync(
+    log: str, sources: list[str], *, now: int | None, max_age: int, apply: bool, max_clock_skew: int | None = None,
+) -> int:
     """``bt sync``: print the diff; write the reconciled log only with ``apply``."""
     now = int(time.time()) if now is None else now
     try:
-        plan = log_sync.plan(log, sources, now=now, max_age=max_age)
+        plan = log_sync.plan(log, sources, now=now, max_age=max_age, max_clock_skew=clock_skew(max_clock_skew))
         print(log_sync.render(plan), end="")
         if not apply:
             print("dry run: nothing written; --apply writes this result")
@@ -266,12 +270,18 @@ def main(argv: list[str] | None = None) -> int:
     sync.add_argument("sources", nargs="+", help="peer or capture message logs to take in")
     sync.add_argument("--now", type=int, help="reference time for capture expiry, in Unix seconds (default: the clock)")
     sync.add_argument("--max-age", type=int, default=CAPTURE_MAX_AGE, help="oldest capture to take in, in seconds")
+    sync.add_argument(
+        "--max-clock-skew", type=int,
+        help=f"furthest a capture may be dated ahead of --now, in seconds (default: ${CLOCK_SKEW_ENV}, else {MAX_CLOCK_SKEW})",
+    )
     mode = sync.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="print the diff and write nothing (the default)")
     mode.add_argument("--apply", action="store_true", help="print the diff, then write the reconciled log")
     args = parser.parse_args(argv)
     if args.command == "sync":
-        return run_sync(args.log, args.sources, now=args.now, max_age=args.max_age, apply=args.apply)
+        return run_sync(
+            args.log, args.sources, now=args.now, max_age=args.max_age, apply=args.apply, max_clock_skew=args.max_clock_skew,
+        )
     if args.command == "demo":
         print(json.dumps(build_demo(), indent=2, sort_keys=True))
         return 0

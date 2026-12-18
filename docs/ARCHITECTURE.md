@@ -132,6 +132,12 @@ golden frame, so any byte change fails CI.
   nonces per sender and `max_peers` senders, and the sender whose last accepted
   message is oldest is evicted first. Duplicates use no quota. A rate-limited
   message is not remembered, so the sender can send it again in a later window.
+- **Clock skew (#79)**: `ingest` rejects a message whose signed `created_at` is
+  more than `max_clock_skew` seconds ahead of the clock (`now`, or the store's
+  injected clock). The default is `MAX_CLOCK_SKEW`, 300 s, and it is
+  configurable (see Clock Skew and Relay Expiry below). The rejected message
+  leaves no trace: no nonce, no quota, no log line. A message from the past is
+  never refused for its age alone.
 
 ## Bluetooth Message Log and Relay Expiry
 
@@ -151,8 +157,9 @@ These rules sit on top of the frozen wire format and do not change it.
   `relay_ttl` seconds (default one day) after its signed `created_at`, measured
   with `now` or the injected clock, so every node with the same clock agrees. An
   expired relay leaves `relay_inventory()` and `get()`, and `ingest` refuses it
-  again without spending quota. Messages this node can interpret never expire.
-  The `max_age` acceptance window is unchanged.
+  again without spending quota. Messages this node can interpret never expire
+  from the store; `Gossip` and `Mailbox` stop relaying them by the same rule
+  (see Clock Skew and Relay Expiry).
 - **Hard maximum**: `relay_ttl` may not exceed `MAX_RELAY_TTL` (seven days). Relay
   and mailbox storage is therefore always garbage-collected, however a node is
   configured.
@@ -189,13 +196,60 @@ These rules sit on top of the frozen wire format and do not change it.
   age, so the TTL never causes a repeat send. Seen-sets and hop counts are kept in
   memory. After a restart a node may send a message once more; the receiver
   drops it by message ID without spending quota.
-- **Age**: when `receive` is given `now`, the store's `max_age` acceptance
-  window (300 s, #79) limits how long a new message can keep travelling, not
-  `relay_ttl`. A correctly signed copy of a message the node already holds is
-  never refused as stale; it only marks its sender.
+- **Age**: gossip never refuses a message for its age. `relay_ttl` bounds how
+  long it is forwarded, and `max_clock_skew` (#79) bounds how far ahead it may
+  be dated. A correctly signed copy of a message the node already holds is
+  never refused; it only marks its sender.
 - **Forgeries**: a frame the store rejects raises in `receive` and leaves no seen
   entry and no hop count, so it is never forwarded. `tests/test_gossip.py` replays
   the transport-conformance attacks through gossip.
+
+## Clock Skew and Relay Expiry
+
+These rules sit on top of the frozen wire format and do not change it. The
+frame carries no TTL, expiry or hop field of its own that a relay could rewrite.
+
+- **Future bound (#79)**: a signed `created_at` more than `max_clock_skew`
+  seconds ahead of the local clock is rejected at ingest: `MessageStore.ingest`
+  and so gossip and BLE, `Mailbox.deposit`, `reconcile` (`bt sync`) and
+  `BtMarket.ingest_envelope` (which, like order expiry, checks only when the
+  caller passes `now`). The comparison is on integer seconds only. The default
+  is `MAX_CLOCK_SKEW`, 300 s. It is a choice that the owner may adjust.
+- **Configuration**: `max_clock_skew` is an argument of `MessageStore` and
+  `BtMarket`. If it is not given, the environment variable `BT_MAX_CLOCK_SKEW`
+  (whole seconds) is read when the object is built, and then the constant. For
+  `bt sync` the flag is `--max-clock-skew`. A value that is not an integer from
+  0 to `MAX_RELAY_TTL` is refused with an error; it is never replaced by the
+  default. The pure functions `merge` and `reconcile` take the value as an
+  argument and never read the environment.
+- **The past is not bounded by the skew**: a message of any age is accepted by
+  ingest. How long it lives is the TTL's business. `max_age` of `ingest` is an
+  opt-in freshness window; it is off by default.
+- **Absolute expiry (#87)**: `relay_expired(message, clock, relay_ttl)` is the one
+  rule by which a relay stops holding and forwarding a message. It is true
+  `relay_ttl` seconds after the signed `created_at`, or when the signed
+  `expires_at` of an offer has passed, whichever comes first. `relay_ttl` is at
+  most `MAX_RELAY_TTL` (seven days). The expiry is absolute and derived from
+  signed content, so every node with the same clock agrees. A per-hop TTL
+  decrement is deliberately not used: a relay could rewrite it, like the hop
+  count, which is why `max_hops` only bounds how far honest nodes carry a
+  message.
+- **Bounded retention**: because the future side is bounded, a message is held
+  at most `relay_ttl` plus `max_clock_skew` seconds from its arrival, so at most
+  `2 × MAX_RELAY_TTL`. Before #79 a relay-only message dated far ahead was never
+  past its TTL and was kept and forwarded until that date had come and gone.
+- **Where it applies**: `Gossip.outbox` forwards nothing past `relay_expired`.
+  `Mailbox` holds no mail past it and collects it on `expire`. The store's
+  `relay_inventory` drops a relay-only message by the TTL. `mesh_status` counts
+  the same messages as waiting or sent. What the node can interpret stays in
+  the store and its log. A log is a grow-only set: `reconcile` applies the
+  window to captures as they come in and never to what the log holds.
+- **Offers**: `offer` is the only v1 type with a signed expiry (`payload.expires_at`
+  as an integer); it is read for interpreted messages only. Other types (records,
+  chunks, the receipts and captures that ride in them) have none, and no field a
+  relay could add to them changes their relaying.
+- **Conformance**: `tests/test_transport_adapters.py` runs one suite against
+  every adapter: in-memory, mailbox, BLE over a simulated radio, and log sync.
 
 ## Bluetooth Forwarding Priority
 
@@ -299,8 +353,10 @@ These rules sit on top of the frozen wire format and do not change it.
   Descriptors). The quota follows the signed sender, not the link peer that
   handed the message over, because only the sender is authenticated.
 - **Expiry**: mail lives while the clock is within `relay_ttl` of its signed
-  `created_at`, either way, so a future date cannot stretch the hold. The TTL is
-  the store's `relay_ttl`, at most `MAX_RELAY_TTL`. Mail leaves only by expiry or
+  `created_at`, either way, so a future date cannot stretch the hold, and a
+  `deposit` dated more than the store's `max_clock_skew` ahead of the clock is
+  refused with ValueError (#79). The TTL is the store's `relay_ttl`, at most
+  `MAX_RELAY_TTL`. An offer's signed `expires_at` ends the hold earlier. Mail leaves only by expiry or
   eviction, never by delivery; the seen-set is what stops a second delivery.
   Expiry never touches the store: a message the node can
   interpret stays in its inventory and log.
@@ -343,11 +399,12 @@ These rules sit on top of the frozen wire format and do not change it.
   same bytes, and a `MessageStore` opened on them holds exactly the merged
   messages.
 - **No clock, no ingest limits**: the merge reads no clock, and it applies no
-  `max_age`, rate limit or nonce check. Those guard live ingest; in a merge
-  they would make the result depend on the local clock or on merge order, and
-  an offline capture may arrive days later. The future-skew bound of #79
-  belongs at ingest. A sender that reused a nonce on two devices signed two
-  different messages, and both are kept.
+  `max_age`, clock-skew bound, rate limit or nonce check. Those guard live
+  ingest; in a merge they would make the result depend on the local clock or
+  on merge order, and an offline capture may arrive days later. A node takes
+  captures in with `reconcile`, which applies the clock bounds. A sender that
+  reused a nonce on two devices signed two different messages, and both are
+  kept.
 - **Capture expiry (#32)**: a node syncs offline captures into the log it
   holds with `reconcile(held, *captures, now=...)`. A captured message the node
   lacks is left out, with the reason `expired capture`, when its signed
@@ -355,19 +412,23 @@ These rules sit on top of the frozen wire format and do not change it.
   `CAPTURE_MAX_AGE`, equal to `MAX_RELAY_TTL` (7 days). Messages already held
   are never checked again or removed, so syncing the same capture twice changes
   nothing. `now` is passed, not read from a clock. `max_future_skew` bounds
-  future-dated captures; it defaults to no bound until #79 sets a value.
+  future-dated captures (`future capture`); it defaults to `MAX_CLOCK_SKEW`
+  (300 s, #79) and, like `max_age`, is an argument: `reconcile` never reads the
+  environment.
 - **`bt sync` (#33)**: `bt sync LOG SOURCE...` (`src/bt/sync.py`) runs
   `reconcile` on this node's log and the peer or capture logs. By default, or
   with `--dry-run`, it prints a diff and writes nothing. The diff lists the
   events added, the captures rejected (with the reason), each message ID
   whose kept frame came out of a conflict, the duplicates dropped, whether
   held lines move into replay order, and the SHA-256 of the result. Its text
-  depends only on the log contents, `--now` and `--max-age`, not on paths or
-  source order. `--apply` atomically writes `merged_log` of the result. It
+  depends only on the log contents, `--now`, `--max-age` and
+  `--max-clock-skew`, not on paths or source order. `--apply` atomically writes `merged_log` of the result. It
   refuses if the log changed since the plan, and writes nothing when the log
   already holds the result, so applying again is a no-op. Run `--apply` only
-  while the node that owns the log is stopped: a log has one writer. The
-  command sets no future-skew bound (#79).
+  while the node that owns the log is stopped: a log has one writer.
+  `--max-clock-skew` sets the future bound for the run. Without it the command
+  reads `BT_MAX_CLOCK_SKEW`, and then `MAX_CLOCK_SKEW`; the diff prints the
+  value it used.
 
 ## Bluetooth LE Transport
 
@@ -400,9 +461,10 @@ These rules sit on top of the frozen wire format and do not change it.
   seen-set (`Gossip.forget`) and offered again. A lost fragment, a link that
   drops mid-transfer or a rate-limited backlog therefore only delays
   delivery. A forged acknowledgement can only stop retries over that one link.
-- **Clock**: the transport never passes `now` to gossip, so the 300 s
-  `max_age` window does not refuse a record that waited hours for a link; the
-  store's `relay_ttl` bounds that instead. Partial frames and unacknowledged
+- **Clock**: the transport never passes `now` to gossip, so nothing refuses a
+  record for waiting hours for a link; the store's `relay_ttl` bounds that
+  instead, and the store's `max_clock_skew` refuses one dated ahead of the
+  clock (#79). Partial frames and unacknowledged
   sends live in memory; after a restart a node offers its messages again and
   receivers drop the copies by message ID.
 - **Radios**: `SimulatedAir` is an in-memory radio with injectable loss,

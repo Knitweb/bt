@@ -16,14 +16,16 @@ Over a bound the mailbox keeps the oldest mail by signed ``created_at``, then
 the lower message ID. Mail lives ``relay_ttl`` seconds (the store's, at most
 ``MAX_RELAY_TTL``) after its signed ``created_at``. It leaves only by expiry or
 eviction, never by delivery: the gossip seen-set stops a second delivery to
-the same peer.
+the same peer. An offer's signed expiry ends its hold early (``relay_expired``).
+A ``created_at`` further ahead than the store's ``max_clock_skew`` is refused, so
+no mail is held for more than ``relay_ttl`` plus that skew.
 """
 
 from __future__ import annotations
 
 from typing import Callable
 
-from .bluetooth import SignedMessage, transmit_order
+from .bluetooth import SignedMessage, relay_expired, transmit_order
 from .gossip import Gossip
 
 DEFAULT_QUOTA = 32
@@ -73,7 +75,8 @@ class Mailbox:
         """Hold ``message`` for its signed recipient; True if it is newly held.
 
         Raises ValueError, and changes nothing, for a message that does not
-        verify as ``bt.bluetooth.v1`` or names no recipient. Returns False, and
+        verify as ``bt.bluetooth.v1``, names no recipient or is dated more than
+        ``max_clock_skew`` ahead of the clock (#79). Returns False, and
         changes nothing, for mail already held, mail the recipient is known to
         have, mail more than ``ttl`` from the clock either way, and mail that is
         itself the one dropped because a bound is full.
@@ -83,6 +86,8 @@ class Mailbox:
         recipient = recipient_of(message)
         if recipient is None:
             raise ValueError("mailbox message has no signed recipient")
+        if message.created_at - self._clock(now) > self.gossip.store.max_clock_skew:
+            raise ValueError("future BT message")
         message_id = message.message_id
         if message_id in self._mail or message_id in self.gossip.seen(recipient) or not self._live(message, now):
             return False
@@ -130,10 +135,13 @@ class Mailbox:
             del self._mail[message_id]
         return dropped
 
+    def _clock(self, now: int | None) -> int:
+        return self.gossip.store._clock() if now is None else now
+
     def _live(self, message: SignedMessage, now: int | None) -> bool:
-        """Within ``ttl`` of the clock, either way: a future date cannot stretch the hold."""
-        clock = self.gossip.store._clock() if now is None else now
-        return abs(clock - message.created_at) <= self.ttl
+        """Within ``ttl`` of the clock, either way, and not past a signed offer expiry."""
+        clock = self._clock(now)
+        return abs(clock - message.created_at) <= self.ttl and not relay_expired(message, clock, self.ttl)
 
     def _evict(self, belongs: Callable[[SignedMessage], bool], bound: int) -> None:
         """Keep the ``bound`` oldest mail in a group, by signed ``created_at`` then message ID."""

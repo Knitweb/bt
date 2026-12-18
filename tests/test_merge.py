@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
-from bt.bluetooth import MessageStore, SignedMessage, bluetooth_peer_id, frame, read_log
+from bt.bluetooth import MAX_CLOCK_SKEW, MessageStore, SignedMessage, bluetooth_peer_id, frame, read_log
 from bt.canonical import canonical_bytes
 from bt.keys import Keypair
 from bt.merge import CAPTURE_MAX_AGE, EXPIRED_CAPTURE, FUTURE_CAPTURE, merge, merged_log, reconcile
@@ -293,18 +293,26 @@ def test_an_expired_capture_cannot_be_made_to_look_fresh_by_a_relay():
     assert reconcile([], [stale], now=now).rejected == {stale.message_id: EXPIRED_CAPTURE}
 
 
-def test_reconcile_future_skew_is_a_parameter_with_no_bound_by_default():
-    """#79 picks the value; without it a future-dated capture is kept, as merge keeps it today."""
+def test_reconcile_bounds_a_future_dated_capture_by_the_default_skew_on_both_edges():
+    """#79: the default bound is MAX_CLOCK_SKEW (300 s); the argument overrides it, and merge itself stays clockless."""
     now = T0
-    ahead = _message(KEYS[0], 1, created_at=now + 3600)
-    assert reconcile([], [ahead], now=now) == ((ahead,), {})
-    assert reconcile([], [ahead], now=now, max_future_skew=3600) == ((ahead,), {})
-    assert reconcile([], [ahead], now=now, max_future_skew=3599) == ((), {ahead.message_id: FUTURE_CAPTURE})
+    assert MAX_CLOCK_SKEW == 300
+    edge = _message(KEYS[0], 1, created_at=now + MAX_CLOCK_SKEW)
+    ahead = _message(KEYS[0], 2, created_at=now + MAX_CLOCK_SKEW + 1)
+    assert reconcile([], [edge, ahead], now=now) == ((edge,), {ahead.message_id: FUTURE_CAPTURE})
+    assert reconcile([], [ahead], now=now, max_future_skew=MAX_CLOCK_SKEW + 1) == ((ahead,), {})
+    assert reconcile([], [edge], now=now, max_future_skew=MAX_CLOCK_SKEW - 1) == ((), {edge.message_id: FUTURE_CAPTURE})
+    assert merge([edge, ahead]) == (edge, ahead)  # no clock is read: the same inputs always give the same log
+
+
+def test_reconcile_never_removes_a_future_dated_message_it_already_holds():
+    ahead = _message(KEYS[0], 1, created_at=T0 + 3600)
+    assert reconcile([ahead], [ahead], now=T0) == ((ahead,), {})
 
 
 @pytest.mark.parametrize(
     "arguments",
-    [{"now": 1.0}, {"now": True}, {"now": T0, "max_age": 0}, {"now": T0, "max_age": "7"}, {"now": T0, "max_future_skew": -1}],
+    [{"now": 1.0}, {"now": True}, {"now": T0, "max_age": 0}, {"now": T0, "max_age": "7"}, {"now": T0, "max_future_skew": -1}, {"now": T0, "max_future_skew": None}],
 )
 def test_reconcile_rejects_bad_parameters(arguments):
     with pytest.raises(ValueError):

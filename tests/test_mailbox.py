@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from bt.bluetooth import MAX_RELAY_TTL, MessageStore, SignedMessage, bluetooth_peer_id, frame
+from bt.bluetooth import MAX_CLOCK_SKEW, MAX_RELAY_TTL, MessageStore, SignedMessage, bluetooth_peer_id, frame
 from bt.canonical import canonical_bytes
 from bt.descriptor import PeerBook, PeerDescriptor
 from bt.gossip import Gossip
@@ -159,7 +159,7 @@ def test_quota_is_per_signed_author_and_profileless_authors_get_the_default():
 def test_mail_expires_by_the_injected_clock_and_stays_in_the_store():
     clock = [T0 + 100]
     mailbox = _mailbox(clock)
-    early, late = _mail(1), _mail(500)
+    early, late = _mail(1), _mail(300)  # 200 s ahead of the clock: inside the skew bound (#79)
     for message in (early, late):
         assert mailbox.gossip.receive(message) and mailbox.deposit(message)
 
@@ -172,8 +172,11 @@ def test_mail_expires_by_the_injected_clock_and_stays_in_the_store():
     assert set(mailbox.gossip.store.inventory()) == {early.message_id, late.message_id}
 
     assert mailbox.deposit(early) is False and mailbox.inventory() == (late.message_id,)
-    ahead = _mail(2, created_at=clock[0] + TTL + 1)
-    assert mailbox.deposit(ahead) is False and mailbox.deposit(_mail(3, created_at=clock[0] + TTL)) is True
+    # A date ahead of the clock is bounded by the skew, not by the TTL: a future date cannot stretch the hold (#79).
+    with pytest.raises(ValueError, match="future"):
+        mailbox.deposit(_mail(2, created_at=clock[0] + MAX_CLOCK_SKEW + 1))
+    assert mailbox.deposit(_mail(3, created_at=clock[0] + MAX_CLOCK_SKEW)) is True
+    assert set(mailbox.inventory()) == {late.message_id, _mail(3, created_at=clock[0] + MAX_CLOCK_SKEW).message_id}
 
 
 def test_expiry_is_deterministic_and_leaves_live_replay_unchanged():
@@ -183,7 +186,7 @@ def test_expiry_is_deterministic_and_leaves_live_replay_unchanged():
     for seed in range(3):
         mailbox = _mailbox([now])
         for message in random.Random(seed).sample(mail, len(mail)):
-            mailbox.deposit(message, now=T0)
+            mailbox.deposit(message, now=T0 + 700)  # the newest mail is dated now
         results.append((mailbox.expire(now=now), [frame(message) for message in mailbox.replay(NGO_ID, now=now)]))
     assert results[0] == results[1] == results[2]
     live = [message for message in mail if now - message.created_at <= TTL]
