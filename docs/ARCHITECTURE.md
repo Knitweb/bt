@@ -441,6 +441,18 @@ These rules sit on top of the frozen wire format and do not change it.
   it, re-offers what was never acknowledged and sends each link its
   `Gossip.outbox`; `run()` repeats that, so relaying needs no user action. A
   node without a profile relays like any other.
+- **Identity binding**: with `own_sender` set, `step()` advertises the 16
+  digest bytes of its own `bt:` sender ID and reads the same bytes back from a
+  peer's advertisement, so that peer is keyed by its `bt:` ID instead of its
+  (rotating) address for `Gossip.receive`/`outbox`/`forget` and for `links`.
+  Fragment reassembly and acknowledgement retries always stay keyed by the
+  physical address, never the identity, so one link cannot complete or spoil
+  another's transfer. Binding is unambiguous only: two addresses advertising
+  the same ID in one round bind neither, and any earlier binding of either is
+  dropped. This is what lets `Mailbox.replay` (keyed by `bt:` ID) and BLE
+  gossip share one seen-set, and what lets a bound peer's history survive its
+  BLE address rotating. See docs/BLE_MESH_TRANSPORT.md for what proves this
+  in simulation and the security and hardware gaps this does not close.
 - **Fragments**: a link takes at most `mtu` bytes per write (the negotiated ATT
   MTU minus 3; default 182, at least 64). A frame crosses as fragments with a
   26-byte link header: kind, the first 16 bytes of the frame's SHA-256, hops,
@@ -460,7 +472,9 @@ These rules sit on top of the frozen wire format and do not change it.
   acknowledgement within `ack_timeout` (30 s) is forgotten in that link's
   seen-set (`Gossip.forget`) and offered again. A lost fragment, a link that
   drops mid-transfer or a rate-limited backlog therefore only delays
-  delivery. A forged acknowledgement can only stop retries over that one link.
+  delivery. A forged acknowledgement can only stop retries over that one
+  link; a forged advertisement is not bounded that way once identity binding
+  is in use (see "Identity binding" above and docs/BLE_MESH_TRANSPORT.md).
 - **Clock**: the transport never passes `now` to gossip, so nothing refuses a
   record for waiting hours for a link; the store's `relay_ttl` bounds that
   instead, and the store's `max_clock_skew` refuses one dated ahead of the

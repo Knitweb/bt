@@ -6,14 +6,30 @@ bytes per write, so each frame goes out as fragments and is put back together
 before anything reads it. The relay never changes a byte: the receiver checks
 the reassembled bytes against the SHA-256 the sender put in every fragment,
 then parses them strictly and hands the message to gossip, which checks the
-author's signature. A BLE peer is just another gossip link, keyed by the
-radio's address for it.
+author's signature. A BLE peer is just another gossip link.
 
 A receiver acknowledges every frame that gossip took, new or a copy. A
 message the sender saw no acknowledgement for within ``ack_timeout`` seconds
 is offered to that link again (``Gossip.forget``), so a lost fragment, a link
 that drops mid-transfer or a store that refused a message for its rate limit
 only delays delivery.
+
+Fragments and acknowledgements stay keyed by the radio's address, because one
+physical link must not complete or spoil another's reassembly. Gossip and the
+mailbox, above that, are keyed by the peer's ``bt:`` sender ID when one is
+known: with ``own_sender`` set, ``step`` advertises it and reads the same
+16-byte identity back from a peer's advertisement (see ``advertised_identity``
+and ``identity_from_advertisement``), so seen-sets and hop counts survive the
+BLE address rotating and line up with ``Mailbox.replay``, which already keys
+by that ID (see ``mailbox.Mailbox``). An address with no advertisement, or one
+two addresses claim in the same round, is never bound: it keeps using its own
+address, as every link did before this. Binding is unauthenticated, like the
+address itself: a forged advertisement can only make this node drop or
+mis-key its own seen-set bookkeeping for one identity, never forge a message,
+whose signature gossip always checks. Unlike a forged acknowledgement, which
+only affects one link, a forged advertisement can follow a bound peer across
+address rotations. A signed, challenge-answered ``presence`` message would
+close that gap; see docs/BLE_MESH_TRANSPORT.md.
 
 These rules sit on top of the frozen wire format and do not change it; see
 docs/ARCHITECTURE.md, "Bluetooth LE Transport". Fragment layout, big-endian::
@@ -39,6 +55,7 @@ import asyncio
 import hashlib
 import json
 import random
+import re
 import struct
 from dataclasses import dataclass, field
 from typing import Callable, Iterable
@@ -62,11 +79,42 @@ ACK_TIMEOUT = 30
 """Seconds to wait for an acknowledgement before a message is offered to the link again."""
 REASSEMBLY_TIMEOUT = 60
 """Seconds a partial frame waits for its next fragment before it is dropped."""
+MAX_IDENTITIES = 256
+"""Default cap on remembered address-to-identity bindings, oldest dropped first."""
+IDENTITY_BYTES = 16
+"""Bytes of a ``bt:`` sender ID carried in an advertisement: its digest half, unencoded."""
+_SENDER_ID = re.compile(r"bt:[0-9a-f]{32}")
 
 
 def frame_key(raw: bytes) -> bytes:
     """The key every fragment of ``raw`` carries: the first 16 bytes of its SHA-256."""
     return hashlib.sha256(raw).digest()[:KEY_BYTES]
+
+
+def advertised_identity(sender: str) -> bytes:
+    """The ``advertise`` beacon payload for a node's own ``bt:`` sender ID: its 16 digest bytes, raw.
+
+    Raises ValueError for anything that is not a well-formed ``bt:`` sender ID
+    (``bluetooth.bluetooth_peer_id``'s format). Raw bytes, not hex text,
+    because a legacy BLE advertisement has about 26 usable bytes once the
+    128-bit service UUID is in it; whether this also fits a real adapter's
+    advertisement or scan response is unverified here (see
+    docs/BLE_MESH_TRANSPORT.md).
+    """
+    if not isinstance(sender, str) or not _SENDER_ID.fullmatch(sender):
+        raise ValueError("sender must be a bt: sender ID")
+    return bytes.fromhex(sender[3:])
+
+
+def identity_from_advertisement(payload: bytes) -> str | None:
+    """The ``bt:`` sender ID a peer's advertisement names, else None.
+
+    None for anything other than exactly ``IDENTITY_BYTES`` bytes, including
+    the empty beacon ``BleakLinuxBridge.nearby()`` reports today: such a peer
+    is kept keyed by its radio address, as every BLE peer was before binding
+    existed.
+    """
+    return "bt:" + bytes(payload).hex() if len(payload) == IDENTITY_BYTES else None
 
 
 def fragment(raw: bytes, *, mtu: int = DEFAULT_MTU, hops: int = 0, max_frame_bytes: int = MAX_FRAME_BYTES) -> list[bytes]:
@@ -216,27 +264,40 @@ class BleTransport:
 
     Links are keyed by the radio's address, which is not authenticated, as
     with any gossip peer; receivers check each message's author, never the
-    link. A forged acknowledgement can only stop retries over that one link.
+    link. With ``own_sender`` set, a peer whose advertisement names one
+    unambiguous ``bt:`` ID is instead keyed by that ID for gossip, mailbox
+    replay and ``links`` (see the module docstring); this node still writes
+    and acknowledges fragments to its real address underneath. A forged
+    acknowledgement can only stop retries over the one link it arrived on; a
+    forged advertisement is not bounded that way; see the module docstring.
     """
 
     def __init__(
         self, gossip: Gossip, radio: RadioBridge, *, mtu: int = DEFAULT_MTU, max_frame_bytes: int = MAX_FRAME_BYTES,
-        ack_timeout: int = ACK_TIMEOUT, reassembler: Reassembler | None = None,
+        ack_timeout: int = ACK_TIMEOUT, reassembler: Reassembler | None = None, own_sender: str | None = None,
+        max_identities: int = MAX_IDENTITIES,
     ) -> None:
         if type(mtu) is not int or mtu < MIN_MTU:
             raise ValueError(f"mtu must be an integer of at least {MIN_MTU}")
-        for name, value in (("max_frame_bytes", max_frame_bytes), ("ack_timeout", ack_timeout)):
+        for name, value in (("max_frame_bytes", max_frame_bytes), ("ack_timeout", ack_timeout), ("max_identities", max_identities)):
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{name} must be a positive integer")
+        if own_sender is not None and not _SENDER_ID.fullmatch(own_sender):
+            raise ValueError("own_sender must be a bt: sender ID")
         self.gossip = gossip
         self.radio = radio
         self.mtu = mtu
         self.max_frame_bytes = max_frame_bytes
         self.ack_timeout = ack_timeout
         self.reassembler = reassembler or Reassembler(max_frame_bytes=max_frame_bytes)
+        self.own_sender = own_sender
+        self.max_identities = max_identities
         self.links: tuple[str, ...] = ()
-        """Peers in reach at the last ``step``, for ``status.mesh_status(linked=...)``."""
-        self._unacked: dict[str, dict[bytes, tuple[str, int]]] = {}
+        """Peers in reach at the last ``step``, for ``status.mesh_status(linked=...)``: a ``bt:``
+        sender ID where one was bound this round, else the radio address."""
+        self._unacked: dict[str, dict[bytes, tuple[str, int, str]]] = {}
+        self._identities: dict[str, str] = {}
+        """Radio address to bound ``bt:`` sender ID, oldest insertion dropped past ``max_identities``."""
 
     async def step(self, budget: int | None = None) -> Exchange:
         """Receive and acknowledge what arrived, re-offer what was never acknowledged, then send.
@@ -250,31 +311,40 @@ class BleTransport:
             if data[:1] == bytes([ACK]) and len(data) == 1 + KEY_BYTES:
                 self._unacked.get(link, {}).pop(bytes(data[1:]), None)
                 continue
+            identity = self._identities.get(link, link)
             try:
                 whole = self.reassembler.feed(link, data, now=now)
                 if whole is None:
                     continue
                 raw, hops = whole
                 message = SignedMessage.from_dict(json.loads(raw))
-                self.gossip.receive(message, peer=link, hops=hops)
+                self.gossip.receive(message, peer=identity, hops=hops)
             except (ValueError, RecursionError):
                 rejected += 1
                 continue
             received.append(message)
             await self._write(link, [bytes([ACK]) + frame_key(raw)])
         self._retry(now)
-        self.links = tuple(sorted({peer for peer, _ in await self.radio.nearby()}))
+        if self.own_sender is not None:
+            try:
+                await self.radio.advertise(advertised_identity(self.own_sender))
+            except (OSError, NotImplementedError):
+                pass  # this radio cannot advertise (e.g. a central-only bridge); peers keep using our address
+        nearby_now = await self.radio.nearby()
+        self._bind_identities(nearby_now)
+        self.links = tuple(sorted({self._identities.get(address, address) for address, _ in nearby_now}))
         sent: list[str] = []
         oversize: list[str] = []
-        for link in self.links:
+        for address, _ in nearby_now:
+            identity = self._identities.get(address, address)
             reachable = True
-            for message, hops in self.gossip.outbox(link, budget):
+            for message, hops in self.gossip.outbox(identity, budget):
                 raw = frame(message)
                 if len(raw) > self.max_frame_bytes:
                     oversize.append(message.message_id)
                     continue
-                self._unacked.setdefault(link, {})[frame_key(raw)] = (message.message_id, now)
-                reachable = reachable and await self._write(link, fragment(raw, mtu=self.mtu, hops=hops, max_frame_bytes=self.max_frame_bytes))
+                self._unacked.setdefault(address, {})[frame_key(raw)] = (message.message_id, now, identity)
+                reachable = reachable and await self._write(address, fragment(raw, mtu=self.mtu, hops=hops, max_frame_bytes=self.max_frame_bytes))
                 if reachable:
                     sent.append(message.message_id)
         return Exchange(tuple(received), rejected, tuple(sent), tuple(oversize))
@@ -290,8 +360,8 @@ class BleTransport:
                 pass
 
     def unacknowledged(self, link: str) -> tuple[str, ...]:
-        """IDs of messages sent to ``link`` that it has not acknowledged yet."""
-        return tuple(message_id for message_id, _ in self._unacked.get(link, {}).values())
+        """IDs of messages sent to the radio address ``link`` that it has not acknowledged yet."""
+        return tuple(message_id for message_id, _, _ in self._unacked.get(link, {}).values())
 
     async def _write(self, link: str, writes: list[bytes]) -> bool:
         """Send ``writes`` to ``link`` in order; False if the link failed, and the rest is not sent."""
@@ -305,12 +375,40 @@ class BleTransport:
     def _retry(self, now: int) -> None:
         """Forget sends older than ``ack_timeout`` with no acknowledgement, so gossip offers them again."""
         for link, waiting in list(self._unacked.items()):
-            for key, (message_id, sent_at) in list(waiting.items()):
+            for key, (message_id, sent_at, identity) in list(waiting.items()):
                 if now - sent_at >= self.ack_timeout:
                     del waiting[key]
-                    self.gossip.forget(link, message_id)
+                    self.gossip.forget(identity, message_id)
             if not waiting:
                 del self._unacked[link]
+
+    def _bind_identities(self, nearby_now: list[tuple[str, bytes]]) -> None:
+        """Bind each address this round to the ``bt:`` ID its advertisement names, unless it is shared.
+
+        Two addresses naming the same ID in one round bind neither, and any
+        earlier binding of either of them is dropped: a spoofed or duplicated
+        claim must not keep an existing binding either. A single, unambiguous
+        claim replaces whatever address the network held that ID under
+        before, which is how a bound peer's rotated address is followed.
+        """
+        claims: dict[str, list[str]] = {}
+        for address, advertisement in nearby_now:
+            identity = identity_from_advertisement(advertisement)
+            if identity is not None:
+                claims.setdefault(identity, []).append(address)
+        for identity, addresses in claims.items():
+            if len(addresses) == 1:
+                self._bind(addresses[0], identity)
+            else:
+                for address in addresses:
+                    self._identities.pop(address, None)
+
+    def _bind(self, address: str, identity: str) -> None:
+        for other in [held for held, bound in self._identities.items() if bound == identity and held != address]:
+            del self._identities[other]
+        if address not in self._identities and len(self._identities) >= self.max_identities:
+            del self._identities[next(iter(self._identities))]
+        self._identities[address] = identity
 
 
 Channel = Callable[[str, str, bytes], Iterable[bytes]]

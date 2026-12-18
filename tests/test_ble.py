@@ -12,15 +12,18 @@ from typing import Any, Callable
 import pytest
 
 from bt.ble import (
-    ACK, DEFAULT_MTU, FRAGMENT, HEADER_BYTES, MAX_FRAME_BYTES, MIN_MTU, BleTransport, Reassembler, SimulatedAir,
-    fragment, frame_key,
+    ACK, DEFAULT_MTU, FRAGMENT, HEADER_BYTES, IDENTITY_BYTES, MAX_FRAME_BYTES, MIN_MTU, BleTransport, Reassembler,
+    SimulatedAir, advertised_identity, fragment, frame_key, identity_from_advertisement,
 )
 from bt.bluetooth import (
     BLE_NOTIFY_UUID, BLE_SERVICE_UUID, BLE_WRITE_UUID, MAX_CHUNK_BYTES, BleakLinuxBridge, MessageStore, SignedMessage,
-    frame, read_log,
+    bluetooth_peer_id, frame, read_log,
 )
+from bt.descriptor import PeerBook, PeerDescriptor
 from bt.gossip import Gossip
 from bt.keys import Keypair
+from bt.mailbox import Mailbox
+from bt.status import mesh_status
 
 from .test_transport_conformance import GENUINE, HEADER_EDITS, INJECTIONS, RE_SIGNINGS, SENDER_SWAPS, _relay_edit
 
@@ -506,3 +509,127 @@ def test_the_bleak_bridge_scans_for_the_bt_service_writes_fragments_and_takes_no
     assert transport.unacknowledged("AA:BB") == ()
     asyncio.run(bridge.close())
     assert not clients["AA:BB"].is_connected
+
+
+# Identity binding: ``own_sender`` ties a BLE address to the peer's bt: sender ID (#74 follow-up).
+
+AUTHOR_ID, OTHER_ID = bluetooth_peer_id(AUTHOR.public_hex), bluetooth_peer_id(OTHER.public_hex)
+
+
+def test_advertised_identity_round_trips_and_rejects_other_payloads():
+    assert identity_from_advertisement(advertised_identity(AUTHOR_ID)) == AUTHOR_ID
+    assert len(advertised_identity(AUTHOR_ID)) == IDENTITY_BYTES
+    assert identity_from_advertisement(b"") is None
+    assert identity_from_advertisement(b"x" * (IDENTITY_BYTES - 1)) is None
+    assert identity_from_advertisement(b"x" * (IDENTITY_BYTES + 1)) is None
+    for bad in ("not-a-sender-id", "bt:" + "g" * 32, "bt:" + "a" * 31):
+        with pytest.raises(ValueError):
+            advertised_identity(bad)
+    with pytest.raises(ValueError):
+        BleTransport(Gossip(MessageStore()), SimulatedAir().radio("A"), own_sender="not-a-sender-id")
+
+
+def test_two_peers_that_advertise_learn_each_others_bt_id_and_gossip_by_it():
+    clock, air = [T0 + 1], SimulatedAir()
+    sender = _node(air, "A", clock, own_sender=AUTHOR_ID)
+    receiver = _node(air, "B", clock, own_sender=OTHER_ID)
+    air.link("A", "B")
+    _steps(sender, receiver, rounds=2)  # one round each way for the beacon to be seen
+    assert sender.links == (OTHER_ID,) and receiver.links == (AUTHOR_ID,)
+
+    message = _message(1)
+    sender.gossip.receive(message)
+    sent = _steps(sender)[0]
+    assert sent.sent == (message.message_id,) and sender.unacknowledged("B") == (message.message_id,)
+    got, acked = _steps(receiver, sender)
+    assert got.received == (message,) and acked.sent == () and sender.unacknowledged("B") == ()
+    assert message.message_id in receiver.gossip.seen(AUTHOR_ID)
+    assert receiver.gossip.seen("A") == frozenset()  # kept by bt: ID, not the raw address
+
+
+def test_a_profileless_peer_with_no_advertisement_stays_keyed_by_its_address():
+    clock, air = [T0 + 1], SimulatedAir()
+    sender, receiver = _node(air, "A", clock, own_sender=AUTHOR_ID), _node(air, "B", clock)
+    air.link("A", "B")
+    message = _message(1)
+    sender.gossip.receive(message)
+    _steps(sender, receiver, rounds=2)
+    assert sender.links == ("B",)
+    assert _frames(receiver) == {message.message_id: frame(message)}
+
+
+def test_two_addresses_claiming_the_same_bt_id_in_one_round_bind_neither():
+    clock, air = [T0 + 1], SimulatedAir()
+    sender = _node(air, "A", clock)
+    impostor_a, impostor_b = air.radio("B1"), air.radio("B2")
+    air.link("A", "B1")
+    air.link("A", "B2")
+
+    async def advertise_both() -> None:
+        await impostor_a.advertise(advertised_identity(OTHER_ID))
+        await impostor_b.advertise(advertised_identity(OTHER_ID))
+
+    asyncio.run(advertise_both())
+    asyncio.run(sender.step())
+    assert sender.links == ("B1", "B2") and OTHER_ID not in sender.links
+    assert sender._identities == {}
+
+
+def test_a_bound_identity_follows_its_peer_across_a_rotated_ble_address():
+    clock, air = [T0 + 1], SimulatedAir()
+    sender = _node(air, "A", clock)
+    gossip = Gossip(MessageStore(clock=lambda: clock[0]))
+    receiver = BleTransport(gossip, air.radio("B"), own_sender=OTHER_ID)
+    air.link("A", "B")
+    _steps(sender, receiver, rounds=2)
+    assert sender.links == (OTHER_ID,)
+
+    message = _message(1)
+    sender.gossip.receive(message)
+    first = _steps(sender, receiver, sender)
+    assert first[0].sent == (message.message_id,) and first[2].sent == ()
+    assert message.message_id in sender.gossip.seen(OTHER_ID)
+
+    # B's radio address rotates to "B2"; the same node, the same Gossip, keeps its history.
+    air.unlink("A", "B")
+    rotated = BleTransport(gossip, air.radio("B2"), own_sender=OTHER_ID)
+    air.link("A", "B2")
+    _steps(sender, rotated, rounds=2)
+    assert sender.links == (OTHER_ID,) and "B" not in sender._identities and sender._identities["B2"] == OTHER_ID
+    assert all(report.sent == () for report in _steps(sender, rotated, rounds=2))  # no resend after rotation
+
+
+def test_mesh_status_counts_a_ble_peer_found_only_by_its_advertised_identity_as_a_relay():
+    clock, air = [T0 + 1], SimulatedAir()
+    sender, relay = _node(air, "A", clock, own_sender=AUTHOR_ID), _node(air, "RELAY", clock, own_sender=OTHER_ID)
+    air.link("A", "RELAY")
+    _steps(sender, relay, rounds=2)
+    assert sender.links == (OTHER_ID,)
+
+    book = PeerBook(clock=lambda: clock[0])
+    descriptor = PeerDescriptor.for_key(
+        OTHER, kind="bt-node", platform={}, jobs=("relay",), budget={}, software="bt/0.1.0",
+        created_at=clock[0], transports=("relay:https://relay.example/",),
+    )
+    assert book.learn(descriptor.sign(OTHER)) is not None
+
+    status = mesh_status(sender.gossip, own_sender=AUTHOR_ID, now=clock[0], linked=sender.links, peer_book=book)
+    assert (status.nearby, status.relays) == (1, 1)
+
+
+def test_mailbox_replay_and_a_later_ble_step_do_not_both_send_the_same_mail():
+    clock, air = [T0 + 1], SimulatedAir()
+    sender, receiver = _node(air, "A", clock, own_sender=AUTHOR_ID), _node(air, "B", clock, own_sender=OTHER_ID)
+    mailbox = Mailbox(sender.gossip)
+    message = _message(1, recipient=OTHER_ID)
+    sender.gossip.receive(message)  # held for ordinary gossip relay too
+    mailbox.deposit(message)
+
+    delivered = mailbox.replay(OTHER_ID)  # B is reached by some other channel first, while out of BLE range
+    assert delivered == (message,) and message.message_id in sender.gossip.seen(OTHER_ID)
+
+    air.link("A", "B")  # B now also comes into BLE range and is identified by its advertised bt: ID
+    _steps(sender, receiver, rounds=2)
+    assert sender.links == (OTHER_ID,)
+    report = _steps(sender)[0]
+    assert report.sent == ()  # BLE reads the same bt:-id-keyed seen-set the mailbox already marked
