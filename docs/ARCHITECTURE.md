@@ -151,6 +151,31 @@ These rules sit on top of the frozen wire format and do not change it.
   compacted log the nonces of dropped relays are gone; those relays are expired,
   so they are still refused.
 
+## Bluetooth Forwarding Priority
+
+These rules sit on top of the frozen wire format and do not change it.
+
+- **Class**: `priority_class()` reads only signed content. A message is critical
+  if this node interprets its version and its signed payload holds
+  `"priority": "critical"`. Every other message is normal, including any other
+  value and every relay-only newer version. A relay cannot add, change or
+  remove the tag without breaking the signature, so it cannot upgrade a
+  message.
+- **Order**: `MessageStore.forward_order(budget)` lists every message the node
+  would forward (`inventory()` plus the unexpired `relay_inventory()`) in
+  transmit order. Inside a class, the oldest signed `created_at` goes first,
+  then the lower message ID. Arrival order plays no part, so two nodes holding
+  the same messages pick the same order, and a smaller budget picks a prefix of
+  a larger one. `exclude` skips the IDs a peer already has but keeps everything
+  else in place, so repeated short contacts with one peer walk the same order.
+- **Quota**: classes take turns, critical first, with `FORWARD_QUOTA = (3, 1)`
+  slots per round. While both classes are waiting, the k-th normal message is
+  sent within the first 4k slots, also when those slots are spread over several
+  contacts with `exclude`. A class with nothing waiting gives its slots to the
+  other.
+- **Scope**: priority changes only transmit order. It never changes
+  `verify()`, dedup, the replay cache, rate limits or the log.
+
 ## Non-Goals For This First Version
 
 - No real BT token issuance.
