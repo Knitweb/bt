@@ -21,6 +21,7 @@ pass. Current blockers are:
 
 - no deployed production Knitweb escrow or HTLC adapter is configured;
 - no independent audit or formal verification reference is attached;
+- no chain receipt and confirmation checks are configured;
 - `BT` is still a protocol/demo unit, not a registered production Knitweb token;
 - arbitrary Knitweb tokens need verified contract addresses, decimals, and risk
   profiles before they can be accepted.

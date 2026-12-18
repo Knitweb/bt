@@ -110,9 +110,11 @@ does not imply chain finality, custody, redemption, or dispute expiry.
 ### I9: Real-Funds Readiness Gate
 
 A real-funds order cannot be accepted unless the pair has supported chains, real-funds
-eligible asset profiles, a configured settlement adapter, and an audit or formal
-verification reference. Signed dry-run orders may be accepted without those production
-artifacts, but must be labelled as dry-run.
+eligible asset profiles, a configured settlement adapter, an audit or formal
+verification reference, and configured chain receipt and confirmation checks. Signed
+dry-run orders may be accepted without those production artifacts, but must be labelled
+as dry-run: `BtMarket.order_mode` is `real_funds` only for an order accepted by
+`submit_real_funds_order`.
 
 ### I10: Source And Event Availability
 

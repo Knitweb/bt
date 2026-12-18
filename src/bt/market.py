@@ -6,7 +6,7 @@ from .actors import Actor, ActorRegistry
 from .models import Pair, SignedOrder, Trade
 from .orderbook import OrderBook
 from .p2p import Envelope, PeerStore
-from .readiness import REAL_FUNDS, DexReadinessReport, assess_pair_readiness
+from .readiness import REAL_FUNDS, SIGNED_DRY_RUN, DexReadinessReport, assess_pair_readiness
 from .settlement import SettlementPlan, plan_settlement
 from .trust import SignedAttestation, TrustBook
 
@@ -18,6 +18,7 @@ class BtMarket:
         self.trust_book = trust_book or TrustBook()
         self.actor_registry = actor_registry or ActorRegistry()
         self.peer_store = PeerStore()
+        self._real_funds_orders: set[str] = set()
 
     def register_actor(self, actor: Actor) -> None:
         self.actor_registry.add(actor)
@@ -32,29 +33,39 @@ class BtMarket:
         *,
         settlement_contract: str,
         audit_reference: str,
+        receipt_checks: str,
         now: int | None = None,
     ) -> str:
         report = self.readiness_report(
             mode=REAL_FUNDS,
             settlement_contract=settlement_contract,
             audit_reference=audit_reference,
+            receipt_checks=receipt_checks,
         )
         if not report.real_funds_ready:
             raise ValueError(report.explain())
-        return self.submit_order(signed_order, now=now)
+        order_id = self.submit_order(signed_order, now=now)
+        self._real_funds_orders.add(order_id)
+        return order_id
+
+    def order_mode(self, order_id: str) -> str:
+        """``real_funds`` only for an order accepted by ``submit_real_funds_order``; any other is a signed dry-run."""
+        return REAL_FUNDS if order_id in self._real_funds_orders else SIGNED_DRY_RUN
 
     def readiness_report(
         self,
         *,
-        mode: str = "signed_dry_run",
+        mode: str = SIGNED_DRY_RUN,
         settlement_contract: str = "",
         audit_reference: str = "",
+        receipt_checks: str = "",
     ) -> DexReadinessReport:
         return assess_pair_readiness(
             self.pair,
             mode=mode,
             settlement_contract=settlement_contract,
             audit_reference=audit_reference,
+            receipt_checks=receipt_checks,
         )
 
     def submit_attestation(self, signed_attestation: SignedAttestation, now: int | None = None) -> str:

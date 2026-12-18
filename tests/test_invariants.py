@@ -468,6 +468,7 @@ WETHX = Asset("WETHX", ETHEREUM, address="0xabc", decimals=18)
 SOLX = Asset("SOLX", "solana", address="sol:x", decimals=8)
 GOOD_CONTRACT = "knitweb:escrow:prod-1"
 GOOD_AUDIT = "audit://example/report-1"
+GOOD_RECEIPTS = "receipts://knitweb/confirmations-12"
 
 
 @pytest.fixture
@@ -492,33 +493,39 @@ def _real_funds_market(pair: Pair, maker: Keypair) -> tuple[BtMarket, SignedOrde
 def test_i9_real_funds_order_is_accepted_only_when_every_artifact_is_present(buyer, eligible_assets):
     market, order = _real_funds_market(Pair(PULSE, KUSD), buyer)
 
-    assert market.readiness_report(mode=REAL_FUNDS, settlement_contract=GOOD_CONTRACT, audit_reference=GOOD_AUDIT).real_funds_ready
-    assert market.submit_real_funds_order(order, settlement_contract=GOOD_CONTRACT, audit_reference=GOOD_AUDIT, now=101) == order.order_id
+    evidence = {"settlement_contract": GOOD_CONTRACT, "audit_reference": GOOD_AUDIT, "receipt_checks": GOOD_RECEIPTS}
+    assert market.readiness_report(mode=REAL_FUNDS, **evidence).real_funds_ready
+    assert market.submit_real_funds_order(order, **evidence, now=101) == order.order_id
     assert [entry.order_id for entry in market.orderbook.open_orders()] == [order.order_id]
+    assert market.order_mode(order.order_id) == REAL_FUNDS
 
 
 @pytest.mark.parametrize(
-    ("quote", "contract", "audit", "blocker"),
+    ("quote", "contract", "audit", "receipts", "blocker"),
     [
-        (SOLX, GOOD_CONTRACT, GOOD_AUDIT, "quote_chain_supported"),
-        (BT_ON_KNITWEB, GOOD_CONTRACT, GOOD_AUDIT, "quote_asset_real_funds"),
-        (WETHX, GOOD_CONTRACT, GOOD_AUDIT, "settlement_route"),
-        (KUSD, "", GOOD_AUDIT, "settlement_contract"),
-        (KUSD, "demo:escrow", GOOD_AUDIT, "settlement_contract"),
-        (KUSD, GOOD_CONTRACT, "", "audit_reference"),
+        (SOLX, GOOD_CONTRACT, GOOD_AUDIT, GOOD_RECEIPTS, "quote_chain_supported"),
+        (BT_ON_KNITWEB, GOOD_CONTRACT, GOOD_AUDIT, GOOD_RECEIPTS, "quote_asset_real_funds"),
+        (WETHX, GOOD_CONTRACT, GOOD_AUDIT, GOOD_RECEIPTS, "settlement_route"),
+        (KUSD, "", GOOD_AUDIT, GOOD_RECEIPTS, "settlement_contract"),
+        (KUSD, "demo:escrow", GOOD_AUDIT, GOOD_RECEIPTS, "settlement_contract"),
+        (KUSD, GOOD_CONTRACT, "", GOOD_RECEIPTS, "audit_reference"),
+        (KUSD, GOOD_CONTRACT, GOOD_AUDIT, "", "receipt_checks"),
     ],
-    ids=["unsupported-chain", "ineligible-asset", "cross-chain-no-adapter", "no-contract", "demo-contract", "no-audit"],
+    ids=["unsupported-chain", "ineligible-asset", "cross-chain-no-adapter", "no-contract", "demo-contract", "no-audit", "no-receipt-checks"],
 )
-def test_i9_each_missing_real_funds_artifact_alone_blocks_the_order(buyer, eligible_assets, quote, contract, audit, blocker):
+def test_i9_each_missing_real_funds_artifact_alone_blocks_the_order(buyer, eligible_assets, quote, contract, audit, receipts, blocker):
     pair = Pair(PULSE, quote)
     market, order = _real_funds_market(pair, buyer)
+    evidence = {"settlement_contract": contract, "audit_reference": audit, "receipt_checks": receipts}
 
-    report = market.readiness_report(mode=REAL_FUNDS, settlement_contract=contract, audit_reference=audit)
+    report = market.readiness_report(mode=REAL_FUNDS, **evidence)
     assert not report.real_funds_ready
-    assert blocker in {check.code for check in report.blockers}
-    with pytest.raises(ValueError, match="not ready"):
-        market.submit_real_funds_order(order, settlement_contract=contract, audit_reference=audit, now=101)
+    assert report.blockers[0].code == blocker  # an unsupported chain is also a cross-network route
+    with pytest.raises(ValueError, match="not ready") as refused:
+        market.submit_real_funds_order(order, **evidence, now=101)
+    assert report.blockers[0].message in str(refused.value)
     assert market.orderbook.open_orders() == []
+    assert market.order_mode(order.order_id) == SIGNED_DRY_RUN
 
 
 def test_i9_signed_dry_run_orders_need_no_production_artifacts_and_are_labelled_dry_run(buyer):

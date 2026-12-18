@@ -47,6 +47,7 @@ def test_pulse_pair_is_ready_for_signed_dry_run_but_not_real_funds():
     assert any(check.code == "quote_asset_real_funds" for check in real_funds.blockers)
     assert any(check.code == "settlement_contract" for check in real_funds.blockers)
     assert any(check.code == "audit_reference" for check in real_funds.blockers)
+    assert any(check.code == "receipt_checks" for check in real_funds.blockers)
 
 
 def test_market_blocks_real_funds_pulse_order_without_adapter_evidence(buyer):
@@ -68,7 +69,7 @@ def test_market_blocks_real_funds_pulse_order_without_adapter_evidence(buyer):
     )
 
     with pytest.raises(ValueError, match="not ready"):
-        market.submit_real_funds_order(order, settlement_contract="", audit_reference="", now=101)
+        market.submit_real_funds_order(order, settlement_contract="", audit_reference="", receipt_checks="", now=101)
 
 
 def test_pulse_settlement_plan_uses_knitweb_route(buyer, seller):
