@@ -59,6 +59,44 @@ const state = {
   ],
 };
 
+const PREFS = { lang: "bt.lang", simple: "bt.simple" };
+const NODE_POLL_MS = 3000;
+const LOCAL_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
+
+function readPref(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writePref(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Storage blocked: the choice lasts for this visit only.
+  }
+}
+
+function pageLang() {
+  const lang = document.documentElement.lang;
+  return lang in BTMeshStatus.STRINGS ? lang : "en";
+}
+
+function simpleView() {
+  return document.documentElement.dataset.view === "simple";
+}
+
+function plain(key, values) {
+  return BTSimpleMode.text(key, pageLang(), values);
+}
+
+function deviceName(peer) {
+  if (state.wallet && peer === state.wallet.peer) return plain("you");
+  return plain("device", { n: state.peers.findIndex((item) => item.peer === peer) + 1 });
+}
+
 const encoder = new TextEncoder();
 const SCALE = 100000000n;
 const MAX_ATOMS = 888888n * SCALE;
@@ -293,10 +331,10 @@ function drawMarket() {
 
   ctx.fillStyle = "#eef3f8";
   ctx.font = "20px system-ui, sans-serif";
-  ctx.fillText(`BT basket ${fmt(basketIndex(), 2)}`, 24, 34);
+  ctx.fillText(`${simpleView() ? plain("basket") : "BT basket"} ${fmt(basketIndex(), 2)}`, 24, 34);
   ctx.fillStyle = "#a8b3c2";
   ctx.font = "14px system-ui, sans-serif";
-  ctx.fillText("signed local order flow", 24, 58);
+  ctx.fillText(simpleView() ? plain("chart") : "signed local order flow", 24, 58);
 }
 
 function renderBasket() {
@@ -325,15 +363,30 @@ function renderTables() {
   document.getElementById("asksBody").innerHTML = asks.map((order) => `
     <tr><td class="price-sell">${formatAtoms(order.payload.price_atoms)}</td><td>${formatAtoms(order.remainingAtoms)}</td><td>${order.payload.trust_min}</td></tr>
   `).join("");
-  document.getElementById("bookCount").textContent = `${bids.length + asks.length} orders`;
+  const simple = simpleView();
+  const orders = bids.length + asks.length;
+  document.getElementById("bookCount").textContent = simple ? plain("orders", { n: orders }) : `${orders} orders`;
 
   document.getElementById("tradesBody").innerHTML = state.trades.map((trade) => `
-    <tr><td>${formatAtoms(trade.priceAtoms)}</td><td>${formatAtoms(trade.quantityAtoms)}</td><td>${formatAtoms(trade.quoteAtoms)}</td><td>${trade.status}</td></tr>
+    <tr><td>${formatAtoms(trade.priceAtoms)}</td><td>${formatAtoms(trade.quantityAtoms)}</td><td>${formatAtoms(trade.quoteAtoms)}</td><td>${simple ? plain("practice") : trade.status}</td></tr>
   `).join("");
-  document.getElementById("tradeCount").textContent = `${state.trades.length} fills`;
+  const fills = state.trades.length;
+  document.getElementById("tradeCount").textContent = simple ? plain("deal_count", { n: fills }) : `${fills} fills`;
 }
 
 function renderTrust() {
+  if (simpleView()) {
+    // Simple view: a device name and a trust meter, no keys, roles or evidence notes.
+    document.getElementById("peerCount").textContent = plain("devices", { n: state.peers.length });
+    document.getElementById("trustList").innerHTML = state.peers.map((peer) => `
+      <article class="trust-card">
+        <div class="trust-row"><strong>${deviceName(peer.peer)}</strong></div>
+        <div class="trust-row"><span>${plain("trust")}</span><span>${peer.trust}/100</span></div>
+        <div class="meter"><span style="width:${peer.trust}%"></span></div>
+      </article>
+    `).join("");
+    return;
+  }
   document.getElementById("peerCount").textContent = `${state.peers.length} peers`;
   document.getElementById("trustList").innerHTML = state.peers.map((peer) => `
     <article class="trust-card">
@@ -347,7 +400,13 @@ function renderTrust() {
 }
 
 function renderSafety() {
-  document.getElementById("safetyList").innerHTML = state.safety.map((item) => `
+  const items = simpleView()
+    ? [
+      { tone: "ok", title: plain("safe_title"), text: plain("safe_text") },
+      { tone: "block", title: plain("blocked_title"), text: plain("blocked_text") },
+    ]
+    : state.safety;
+  document.getElementById("safetyList").innerHTML = items.map((item) => `
     <article class="safety-item safety-${item.tone}">
       <strong>${item.title}</strong>
       <p>${item.text}</p>
@@ -373,6 +432,17 @@ function renderProofPanels() {
 function renderSettlement() {
   const latest = state.trades.at(-1);
   const node = document.getElementById("settlementText");
+  if (simpleView()) {
+    node.textContent = latest
+      ? plain("deal", {
+        seller: deviceName(latest.ask.payload.maker),
+        buyer: deviceName(latest.bid.payload.maker),
+        quantity: fmt(Number(latest.quantityAtoms) / Number(SCALE), 2),
+        quote: fmt(Number(latest.quoteAtoms) / Number(SCALE), 2),
+      })
+      : plain("no_deal");
+    return;
+  }
   if (!latest) {
     node.textContent = "Waiting for a matched trade.";
     return;
@@ -391,15 +461,20 @@ function renderTopline() {
   document.getElementById("basketIndex").textContent = fmt(basketIndex(), 2);
   const minTrust = Math.min(...state.orders.map((order) => Number(order.payload.trust_min)), 0);
   document.getElementById("trustFloor").textContent = `${minTrust}/100`;
+  if (state.wallet) {
+    document.getElementById("walletBadge").textContent = simpleView() ? plain("this_device") : state.wallet.peer.slice(0, 18);
+  }
 }
 
 const ORDER_STATES = ["sealed", "passed_on", "trial", "real_funds"];
 
 function meshCounts() {
-  // This page has no radio or relay link, so no device is nearby and every
-  // order signed here stays sealed on this device. The real-funds gate is
-  // closed in the sandbox, so every order is a signed dry-run. The browser
-  // key is P-256, so this device stays profileless on BT and shares no profile.
+  // The page's own counts. The page has no radio or relay link, so without a
+  // node no device is nearby and every order signed here stays sealed on this
+  // device. The node's status endpoint is read-only, so these orders stay
+  // here even while a node is live. The real-funds gate is closed in the
+  // sandbox, so every order is a signed dry-run. The browser key is P-256, so
+  // this device stays profileless on BT and shares no profile.
   const own = state.orders.filter((order) => state.wallet && order.payload.maker === state.wallet.peer);
   return { nearby: 0, relays: 0, pending: own.length, profile: false, sealed_orders: own.length, trial_orders: own.length };
 }
@@ -419,13 +494,71 @@ function meshLine(item, node = document.createElement("li")) {
 }
 
 function renderMesh() {
-  const lang = document.documentElement.lang in BTMeshStatus.STRINGS ? document.documentElement.lang : "en";
-  const lines = BTMeshStatus.describe(meshCounts(), lang);
+  // Badge and details come from a live node when there is one, else from the
+  // page. The ticket always shows the orders signed on this page.
+  const lang = pageLang();
+  const own = BTMeshStatus.describe(meshCounts(), lang);
+  const lines = state.node ? BTMeshStatus.describe(state.node, lang) : own;
+  document.getElementById("meshStatus").dataset.source = state.node ? "node" : "page";
   meshLine(lines[0], document.getElementById("meshBadge"));
   document.getElementById("meshDetails").replaceChildren(...lines.map((item) => meshLine(item)));
   document.getElementById("ticketStatus").replaceChildren(
-    ...lines.filter((item) => ORDER_STATES.includes(item.state)).map((item) => meshLine(item)),
+    ...own.filter((item) => ORDER_STATES.includes(item.state)).map((item) => meshLine(item)),
   );
+}
+
+function nodeCounts(data) {
+  // Accept only the MeshStatus fields, with the right types; anything else
+  // counts as no node.
+  if (!data || typeof data !== "object") return null;
+  const counts = {};
+  for (const [key, fallback] of Object.entries(BTMeshStatus.FIELDS)) {
+    const value = data[key];
+    const valid = typeof fallback === "boolean" ? typeof value === "boolean" : Number.isSafeInteger(value) && value >= 0;
+    if (!valid) return null;
+    counts[key] = value;
+  }
+  return counts;
+}
+
+async function pollNode() {
+  // A node serves this page and its status from the same origin (bt
+  // status-demo --docs docs). No answer means no node: the page falls back
+  // to its own offline counts. A 404 means this origin is no node: stop.
+  let counts = null;
+  try {
+    const response = await fetch("status", {
+      cache: "no-store",
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(NODE_POLL_MS - 500),
+    });
+    if (response.status === 404) clearInterval(state.nodeTimer);
+    else if (response.ok) counts = nodeCounts(await response.json());
+  } catch {
+    counts = null;
+  }
+  if (JSON.stringify(counts) !== JSON.stringify(state.node)) {
+    state.node = counts;
+    renderMesh();
+  }
+}
+
+function applyView() {
+  for (const node of document.querySelectorAll("[data-plain]")) {
+    if (node.dataset.expert === undefined) node.dataset.expert = node.textContent;
+    node.textContent = simpleView() ? plain(node.dataset.plain) : node.dataset.expert;
+  }
+  document.getElementById("simpleToggle").checked = simpleView();
+  document.getElementById("langSelect").value = pageLang();
+}
+
+function setView(simple, lang) {
+  document.documentElement.lang = lang in BTMeshStatus.STRINGS ? lang : "en";
+  document.documentElement.dataset.view = simple ? "simple" : "expert";
+  writePref(PREFS.lang, pageLang());
+  writePref(PREFS.simple, simple ? "1" : "0");
+  applyView();
+  render();
 }
 
 function render() {
@@ -449,7 +582,6 @@ async function seed() {
   ];
   state.wallet = await newWallet("Browser person", 72, "Local identified PULSE session key.", "person");
   state.peers.push(state.wallet);
-  document.getElementById("walletBadge").textContent = state.wallet.peer.slice(0, 18);
 
   const [amsterdam, lisbon, tallinn] = state.peers;
   state.orders = [
@@ -482,6 +614,16 @@ document.getElementById("trustInput").addEventListener("input", (event) => {
 
 document.getElementById("orderForm").addEventListener("submit", handleSubmit);
 document.getElementById("seedButton").addEventListener("click", seed);
+document.getElementById("simpleToggle").addEventListener("change", (event) => setView(event.target.checked, pageLang()));
+document.getElementById("langSelect").addEventListener("change", (event) => setView(simpleView(), event.target.value));
 window.addEventListener("resize", drawMarket);
 
+// Expert view and the page's language are the default; a stored choice wins.
+document.documentElement.lang = readPref(PREFS.lang) in BTMeshStatus.STRINGS ? readPref(PREFS.lang) : pageLang();
+document.documentElement.dataset.view = readPref(PREFS.simple) === "1" ? "simple" : "expert";
+applyView();
 seed();
+if (LOCAL_HOSTS.includes(location.hostname)) {
+  state.nodeTimer = setInterval(pollNode, NODE_POLL_MS);
+  pollNode();
+}

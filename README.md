@@ -108,6 +108,7 @@ python -m pip install -e .
 python -m pytest -q
 bt demo
 bt pulse-demo
+bt status-demo --docs docs   # test node: trade page and live status on http://127.0.0.1:8790/
 python scripts/make_source_bundle.py
 git bundle verify dist/bt-<commit>.bundle
 ```

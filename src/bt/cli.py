@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
+from typing import Callable
 
 from .actors import Actor, AGENT, PERSON, VOTEBANK_DAO
 from .basket import bt_genesis_spec
@@ -14,7 +16,12 @@ from .models import BUY, SELL, Asset, Order, Pair, SignedOrder
 from .p2p import Envelope
 from .readiness import REAL_FUNDS, SIGNED_DRY_RUN
 from .trust import Attestation, SignedAttestation
-from .bluetooth import SignedMessage
+from .bluetooth import MessageStore, SignedMessage, bluetooth_peer_id
+from .descriptor import PeerBook, PeerDescriptor
+from .gossip import Gossip
+from .mailbox import Mailbox
+from .status import MeshStatus, mesh_status
+from .status_server import DEFAULT_PORT, StatusServer
 
 
 def build_demo() -> dict[str, object]:
@@ -163,12 +170,74 @@ def build_pulse_demo() -> dict[str, object]:
     }
 
 
+def build_status_demo(now: int | None = None) -> Callable[[int], MeshStatus]:
+    """A small test node with real transport state; returns ``status(now)`` for it.
+
+    Two devices are in reach, one of them a relay with a fresh profile. This
+    node shares its own profile, has passed one dry-run order on to the relay
+    and keeps mail for a device that is offline.
+    """
+    now = int(time.time()) if now is None else now
+    me, relay, phone, offline = (Keypair.generate() for _ in range(4))
+    gossip = Gossip(MessageStore(clock=lambda: now))
+    book = PeerBook(clock=lambda: now)
+
+    def profile(key: Keypair, transports: tuple[str, ...]) -> SignedMessage:
+        return PeerDescriptor.for_key(
+            key, kind="bt-node", platform={}, jobs=("relay",), budget={}, software="bt/0.1.0",
+            created_at=now, transports=transports,
+        ).sign(key)
+
+    book.learn(profile(relay, ("relay:https://relay.example/",)))
+    order = SignedMessage.sign("record", {"cid": "sha256:demo-order"}, me, created_at=now, nonce="demo-order")
+    for message in (profile(me, ()), order):
+        gossip.receive(message, now=now)
+    relay_id = bluetooth_peer_id(relay.public_hex)
+    gossip.outbox(relay_id, now=now)
+    mailbox = Mailbox(gossip)
+    mailbox.deposit(SignedMessage.sign(
+        "dm-ciphertext", {"ciphertext_cid": "cid:demo", "recipient": bluetooth_peer_id(offline.public_hex)},
+        phone, created_at=now, nonce="demo-mail",
+    ), now=now)
+    linked = (relay_id, bluetooth_peer_id(phone.public_hex))
+    orders = {order.message_id: "demo-order"}
+
+    def status(at: int) -> MeshStatus:
+        return mesh_status(
+            gossip, own_sender=bluetooth_peer_id(me.public_hex), now=at, linked=linked,
+            peer_book=book, mailbox=mailbox, orders=orders,
+        )
+
+    return status
+
+
+def serve_status_demo(port: int, docs: str | None, interval: float = 2.0) -> int:
+    status = build_status_demo()
+    server = StatusServer(port=port, docs=docs)
+    server.publish(status(int(time.time())))
+    server.start()
+    print(f"bt test node status: {server.url}status" + (f"  page: {server.url}" if docs else ""), flush=True)
+    try:
+        while True:
+            time.sleep(interval)
+            server.publish(status(int(time.time())))
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.shutdown()
+        server.server_close()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="bt")
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("demo", help="run a local signed-order DEX demo")
     sub.add_parser("pulse-demo", help="run a Knitweb PULSE signed-order safety demo")
     sub.add_parser("bluetooth-demo", help="emit a signed BT Bluetooth capability record")
+    status_demo = sub.add_parser("status-demo", help="run a test node that serves its plain-language status on 127.0.0.1")
+    status_demo.add_argument("--port", type=int, default=DEFAULT_PORT)
+    status_demo.add_argument("--docs", help="also serve the trade page from this directory, on the same origin")
     args = parser.parse_args(argv)
     if args.command == "demo":
         print(json.dumps(build_demo(), indent=2, sort_keys=True))
@@ -181,6 +250,8 @@ def main(argv: list[str] | None = None) -> int:
         message = SignedMessage.sign("capability", {"features": ["artifact-v1", "vank-local-market-v1"]}, key, created_at=1_750_000_000, nonce="demo")
         print(json.dumps(message.to_dict(), indent=2, sort_keys=True))
         return 0
+    if args.command == "status-demo":
+        return serve_status_demo(args.port, args.docs)
     parser.print_help()
     return 0
 

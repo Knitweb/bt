@@ -372,8 +372,24 @@ so Low- and Medium-literacy roles can tell whether an order left the device.
   colour alone, in English and Dutch. No line contains envelope, nonce, DHT,
   signature or ID jargon; `tests/test_mesh_status.py` checks both languages.
 - **Browser**: `docs/mesh-status.js` holds the same `describe`, checked against
-  Python case by case. The trade page has no radio or relay link yet, so it
-  shows itself as offline, with each order signed there sealed and a dry-run.
+  Python case by case. Without a node the trade page shows itself as offline,
+  with each order signed there sealed and a dry-run.
+- **Live feed**: `bt.status_server.StatusServer` answers `GET /status` with the
+  last `MeshStatus` the node published, as `to_dict()` JSON. The node computes
+  status on its own thread and calls `publish`, so a request never touches the
+  store or gossip. It binds to 127.0.0.1, answers only loopback `Host` names,
+  sends no CORS headers, allows only GET and HEAD, and with `docs` serves the
+  trade page from the same origin. On localhost the page polls the relative
+  `status` every 3 seconds; with no answer it falls back to its own offline
+  counts. Orders signed in the page stay sealed there: the endpoint is
+  read-only. `bt status-demo --docs docs` runs a test node with real gossip,
+  profile and mailbox state.
+- **Simple view**: a toggle in the top bar, stored in `localStorage`
+  (`bt.simple`, `bt.lang`), swaps every `data-plain` label for a plain one in
+  English or Dutch from `docs/simple-mode.js` ("Sign Order" becomes "Confirm
+  order" / "Order bevestigen"), names devices "you" or "device N" instead of
+  showing IDs, and hides the basket, proof and code panels. Expert view is the
+  default.
 
 ## Non-Goals For This First Version
 

@@ -105,7 +105,7 @@ h3 {
   gap: 8px;
 }
 
-.status-strip span,
+.status-strip > span,
 .panel-head span,
 .trust-chip {
   border: 1px solid var(--line);
@@ -426,6 +426,40 @@ th {
 .footer a {
   color: var(--cyan);
   text-decoration: none;
+}
+
+.view-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.view-controls select {
+  width: auto;
+}
+
+.simple-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0 10px;
+  background: var(--panel-2);
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.simple-toggle input {
+  width: auto;
+  min-height: 0;
+  accent-color: var(--cyan);
+}
+
+[data-view="simple"] .expert-only {
+  display: none;
 }
 
 .mesh-status {
