@@ -81,6 +81,7 @@ def assess_pair_readiness(
     mode: str = SIGNED_DRY_RUN,
     settlement_contract: str = "",
     audit_reference: str = "",
+    receipt_checks: str = "",
 ) -> DexReadinessReport:
     if mode not in {SIGNED_DRY_RUN, REAL_FUNDS}:
         raise ValueError(f"unknown readiness mode: {mode}")
@@ -112,6 +113,19 @@ def assess_pair_readiness(
                     passed=False,
                     message=f"{side} asset {asset.symbol} has no verified BT asset profile.",
                     remedy="Register the token contract, decimals, risk grade, and verification source.",
+                )
+            )
+        elif profile.asset.decimals != asset.decimals:
+            checks.append(
+                ReadinessCheck(
+                    code=f"{side}_asset_profile",
+                    severity=BLOCKER if mode == REAL_FUNDS else WARNING,
+                    passed=False,
+                    message=(
+                        f"{side} asset {asset.symbol} declares {asset.decimals} decimals; "
+                        f"its verified BT asset profile has {profile.asset.decimals}."
+                    ),
+                    remedy="Use the decimals of the verified asset profile.",
                 )
             )
         elif mode == REAL_FUNDS and not profile.real_funds_eligible:
@@ -166,22 +180,39 @@ def assess_pair_readiness(
     )
 
     if mode == REAL_FUNDS:
+        contract = _evidence(settlement_contract)
+        has_contract = bool(contract) and not contract.casefold().startswith("demo:")
         checks.append(
             ReadinessCheck(
                 code="settlement_contract",
                 severity=BLOCKER,
-                passed=bool(settlement_contract and not settlement_contract.startswith("demo:")),
-                message="A production settlement contract is registered." if settlement_contract else "No production settlement contract is registered.",
+                passed=has_contract,
+                message="A production settlement contract is registered." if has_contract else "No production settlement contract is registered.",
                 remedy="Deploy and configure the audited Knitweb escrow/HTLC contract address.",
             )
         )
+        has_audit = bool(_evidence(audit_reference))
         checks.append(
             ReadinessCheck(
                 code="audit_reference",
                 severity=BLOCKER,
-                passed=bool(audit_reference),
-                message="Audit reference is present." if audit_reference else "No independent audit reference is present.",
+                passed=has_audit,
+                message="Audit reference is present." if has_audit else "No independent audit reference is present.",
                 remedy="Attach an audit report or formal verification artifact before real funds.",
+            )
+        )
+        has_receipts = bool(_evidence(receipt_checks))
+        checks.append(
+            ReadinessCheck(
+                code="receipt_checks",
+                severity=BLOCKER,
+                passed=has_receipts,
+                message=(
+                    "Chain receipt and confirmation checks are configured."
+                    if has_receipts
+                    else "No chain receipt and confirmation checks are configured."
+                ),
+                remedy="Configure receipt verification and confirmation tracking for both networks before real funds.",
             )
         )
     else:
@@ -195,3 +226,8 @@ def assess_pair_readiness(
         )
 
     return DexReadinessReport(pair=pair, mode=mode, checks=tuple(checks))
+
+
+def _evidence(value: object) -> str:
+    """Evidence as given, without surrounding whitespace; anything but a string counts as absent."""
+    return value.strip() if isinstance(value, str) else ""
