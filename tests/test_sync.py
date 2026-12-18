@@ -72,6 +72,16 @@ def test_dry_run_prints_one_diff_for_every_run_and_source_order(logs, capsys):
     assert str(logs["local"].parent) not in output
 
 
+def test_dry_run_flag_is_the_default_and_excludes_apply(logs, capsys):
+    before = logs["local"].read_bytes()
+    assert _sync(capsys, logs["local"], logs["sources"], "--dry-run") == _sync(capsys, logs["local"], logs["sources"])
+    assert logs["local"].read_bytes() == before
+    with pytest.raises(SystemExit) as refused:
+        main(["sync", str(logs["local"]), str(logs["sources"][0]), "--dry-run", "--apply"])
+    assert refused.value.code == 2 and "not allowed with" in capsys.readouterr().err
+    assert logs["local"].read_bytes() == before
+
+
 def test_diff_lists_added_events_expired_captures_and_resolved_conflicts(logs):
     sync = plan(logs["local"], logs["sources"], now=NOW)
     assert sync.added == tuple(logs["added"])

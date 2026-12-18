@@ -350,8 +350,8 @@ These rules sit on top of the frozen wire format and do not change it.
   nothing. `now` is passed, not read from a clock. `max_future_skew` bounds
   future-dated captures; it defaults to no bound until #79 sets a value.
 - **`bt sync` (#33)**: `bt sync LOG SOURCE...` (`src/bt/sync.py`) runs
-  `reconcile` on this node's log and the peer or capture logs. By default it
-  is a dry run: it prints a diff and writes nothing. The diff lists the
+  `reconcile` on this node's log and the peer or capture logs. By default, or
+  with `--dry-run`, it prints a diff and writes nothing. The diff lists the
   events added, the captures rejected (with the reason), each message ID
   whose kept frame came out of a conflict, the duplicates dropped, whether
   held lines move into replay order, and the SHA-256 of the result. Its text

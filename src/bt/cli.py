@@ -266,7 +266,9 @@ def main(argv: list[str] | None = None) -> int:
     sync.add_argument("sources", nargs="+", help="peer or capture message logs to take in")
     sync.add_argument("--now", type=int, help="reference time for capture expiry, in Unix seconds (default: the clock)")
     sync.add_argument("--max-age", type=int, default=CAPTURE_MAX_AGE, help="oldest capture to take in, in seconds")
-    sync.add_argument("--apply", action="store_true", help="write the reconciled log")
+    mode = sync.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="print the diff and write nothing (the default)")
+    mode.add_argument("--apply", action="store_true", help="print the diff, then write the reconciled log")
     args = parser.parse_args(argv)
     if args.command == "sync":
         return run_sync(args.log, args.sources, now=args.now, max_age=args.max_age, apply=args.apply)
