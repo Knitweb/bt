@@ -8,6 +8,13 @@ commands from a clean clone at the release commit. On macOS use
 The background, and why GitHub is only one mirror among many, is in
 [SOVEREIGN_DISTRIBUTION.md](SOVEREIGN_DISTRIBUTION.md).
 
+## When to run this
+
+Run the full checklist at every tagged release, and whenever a release kit is
+about to be handed to someone outside the maintainers (an auditor, a mirror
+operator, an archive). A kit built between releases (for a hotfix or a test)
+only needs steps 1, 2 and 7.
+
 ## 1. Clean checkout
 
 - [ ] The release commit is checked out and the work tree is clean:
@@ -94,6 +101,21 @@ python scripts/make_source_bundle.py --mirror <non-GitHub mirror URL>
     and restore commands.
   - `bt-<commit>.sha256`: checksums of the three files above.
 
+  Each entry in the manifest's `recovery_routes` list follows one schema:
+  `name`, `type` (`mirror`, `p2p` or `archive`), `identifier` (a URL or other
+  locator), `as_of` (the release commit's date) and `github` (always `false`
+  for a route in this list). When `--mirror` is not given, or every mirror
+  given is on GitHub, the script fills this list with a single placeholder
+  route on the reserved `.invalid` domain, flagged `"placeholder": true`, so
+  the manifest cannot be mistaken for one with a working non-GitHub route.
+  Pass real routes before publishing a release kit:
+
+```bash
+python scripts/make_source_bundle.py \
+  --mirror ssh://git@<your Forgejo or SSH mirror host>/knitweb/bt.git \
+  --mirror <a Radicle repository ID, IPFS CID or Software Heritage SWHID>
+```
+
 - [ ] The bundle restores a repository that passes a strict check:
 
 ```bash
@@ -152,13 +174,53 @@ git ls-remote <mirror URL> HEAD   # shows the release commit
 - [ ] The release is submitted to Software Heritage or another public archive.
 - [ ] The website links to recovery instructions that do not use GitHub.
 
+## Where the kit is stored
+
+- **Local.** Every maintainer who builds a release kit keeps `dist/bt-<commit>.*`
+  on their own machine (or encrypted offline storage); `dist/` is gitignored,
+  so these files are never committed to this repository.
+- **Off-GitHub (at least one location).** Copy the same four files to a route
+  that does not depend on GitHub, chosen from
+  [SOVEREIGN_DISTRIBUTION.md](SOVEREIGN_DISTRIBUTION.md) layers L2-L5: a
+  Knitweb-owned mirror forge, a bare SSH host, a Radicle seed, an IPFS pin, or
+  a Software Heritage submission. Record the route actually used as a
+  `--mirror` argument so it lands in the manifest instead of the placeholder.
+  As of this checklist's current version no such mirror is live yet (see
+  "Current gaps" below); until one is, the manifest documents that gap in
+  place of inventing a URL.
+
+## Recipient verification (copy-pasteable)
+
+Anyone who receives a `bt-<commit>.bundle` and `bt-<commit>.manifest.json`,
+from GitHub or any other route, can verify and restore them with only Git and
+`jq`/`python3`, no network access required:
+
+```bash
+# 1. the bundle is a well-formed, complete Git bundle
+git bundle verify bt-<commit>.bundle
+
+# 2. a clone from it is a whole, uncorrupted repository
+git clone bt-<commit>.bundle restored && git -C restored fsck --strict
+
+# 3. the manifest names the commit that was restored, and at least one
+#    non-GitHub recovery route
+git -C restored rev-parse HEAD                      # equals head_commit below
+python3 -c "import json,sys; m=json.load(open('bt-<commit>.manifest.json')); \
+print(m['head_commit']); print(m['recovery_routes'])"
+```
+
+All three must pass before trusting the kit as a recovery route.
+
 ## Current gaps
 
-As of this checklist's first version, these boxes cannot be ticked yet. Each
-one needs a decision from the owner:
+As of this checklist's current version, these boxes cannot be ticked yet.
+Each one needs a decision from the owner:
 
 - Dependencies are lower bounds only (`cryptography>=48.0.1`), and there is no
   lock file. CI installs `pytest` unpinned.
-- No non-GitHub mirror is configured, so the manifest names the bundle and the
-  tarball files as its only non-GitHub routes until `--mirror` is passed.
+- No non-GitHub mirror is configured yet, so by default the manifest's only
+  recovery route is the documented placeholder on the `.invalid` domain,
+  flagged `"placeholder": true`, until a real `--mirror` is passed.
 - Release tags are not signed yet.
+- No event log route (which event log a release ships, and how it is
+  verified off GitHub) has been decided yet.

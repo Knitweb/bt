@@ -12,10 +12,12 @@ import importlib.util
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tarfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -126,12 +128,69 @@ def test_bundle_restores_a_repository_that_passes_strict_fsck(repo, tmp_path):
     assert _git(restored, "tag") == "v0.1.0"
     routes = manifest["recovery_routes"]
     assert any(route["github"] is False for route in routes)
-    assert {"route": "mirror", "locator": "https://forge.example.org/knitweb/bt.git", "github": False} in routes
+    commit_date = _git(repo, "show", "-s", "--format=%cd", "--date=format:%Y-%m-%d", "HEAD")
+    assert {
+        "name": "forge.example.org", "type": "mirror", "identifier": "https://forge.example.org/knitweb/bt.git",
+        "github": False, "as_of": commit_date,
+    } in routes
     sums = (output / f"{bundle.stem}.sha256").read_text().splitlines()
     assert sums == sorted(sums, key=lambda line: line.split("  ")[1])
     for line in sums:
         digest, name = line.split("  ")
         assert hashlib.sha256((output / name).read_bytes()).hexdigest() == digest
+
+
+def test_recovery_routes_follow_the_declared_schema(repo, tmp_path):
+    manifest = _build(repo, tmp_path / "out")
+    for route in manifest["recovery_routes"]:
+        assert {"name", "type", "identifier", "as_of", "github"} <= set(route)
+        assert route["type"] in ("mirror", "p2p", "archive")
+
+
+def test_placeholder_route_appears_without_a_non_github_mirror(repo, tmp_path):
+    """#116: a manifest never claims a real recovery route exists when none was given."""
+    manifest = _build(repo, tmp_path / "out")
+    routes = manifest["recovery_routes"]
+    assert len(routes) == 1
+    (placeholder,) = routes
+    assert placeholder["placeholder"] is True
+    assert placeholder["github"] is False
+    assert "docs/SOVEREIGN_DISTRIBUTION.md" in placeholder["fill_in"]
+    # it must never resolve or be mistaken for a live address
+    assert urlsplit_hostname_is_reserved_invalid(placeholder["identifier"])
+
+
+def urlsplit_hostname_is_reserved_invalid(identifier: str) -> bool:
+    host = urlsplit(identifier).hostname if "://" in identifier else identifier.split(":", 1)[0].rpartition("@")[2]
+    return (host or "").lower().endswith(".invalid")
+
+
+def test_placeholder_route_is_dropped_once_a_real_mirror_is_given(repo, tmp_path):
+    manifest = _build(repo, tmp_path / "out", "--mirror", "https://forge.example.org/knitweb/bt.git")
+    assert not any(route.get("placeholder") for route in manifest["recovery_routes"])
+
+
+def test_placeholder_route_still_appears_with_only_a_github_mirror(repo, tmp_path):
+    """A GitHub-only mirror list is not a non-GitHub recovery route."""
+    manifest = _build(repo, tmp_path / "out", "--mirror", "https://github.com/Knitweb/bt.git")
+    assert any(route.get("placeholder") for route in manifest["recovery_routes"])
+
+
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="ssh-keygen not available")
+def test_signed_tag_is_recorded_when_the_tag_carries_a_signature(repo, tmp_path):
+    assert _build(repo, tmp_path / "out1")["signed_tag"] is None  # v0.1.0 is a lightweight tag
+
+    key = tmp_path / "id_ed25519"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+    signers = tmp_path / "allowed_signers"
+    signers.write_text(f"bt@example.invalid {key.with_suffix('.pub').read_text()}\n")
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "gpg.format=ssh", "-c", f"user.signingkey={key}",
+         "-c", f"gpg.ssh.allowedSignersFile={signers}", "tag", "-s", "-m", "signed", "v0.2.0"],
+        env=GIT_ENV, check=True, capture_output=True, text=True,
+    )
+    manifest = _build(repo, tmp_path / "out2")
+    assert manifest["signed_tag"] == "v0.2.0"
 
 
 def test_manifest_records_nothing_about_the_build_machine(repo, tmp_path):
