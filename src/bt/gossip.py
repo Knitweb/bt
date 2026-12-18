@@ -105,6 +105,17 @@ class Gossip:
         """Record that ``peer`` has ``message``, for example after a mailbox delivered it."""
         self._mark(peer, message.message_id, message.created_at)
 
+    def forget(self, peer: str, message_id: str) -> None:
+        """Undo a mark: ``peer`` may lack ``message_id`` after all, e.g. it never acknowledged the transfer.
+
+        The next ``outbox(peer)`` offers the message again, in its
+        ``forward_order`` place. If ``peer`` had it anyway, it drops the copy
+        by message ID.
+        """
+        seen = self._seen.get(peer)
+        if seen is not None:
+            seen.pop(message_id, None)
+
     def _mark(self, peer: str, message_id: str, created_at: int) -> None:
         """Record that ``peer`` has ``message_id``; refresh both LRU positions."""
         seen = self._seen.pop(peer, None)

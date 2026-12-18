@@ -216,11 +216,19 @@ def transmit_order(held: Iterable[tuple[str, SignedMessage]]) -> list[str]:
 
 
 class RadioBridge(Protocol):
-    """Minimal BLE backend contract; bytes are opaque BT protocol frames."""
+    """Minimal BLE backend contract, injected into ``ble.BleTransport``.
+
+    Bytes are opaque to the radio: ``ble`` fragments of BT frames, or a short
+    beacon for ``advertise``. ``nearby`` lists the peers in reach with their
+    advertisement, ``send`` writes to one peer and raises OSError (such as
+    ConnectionError) if the link is gone, and ``receive`` drains what peers
+    wrote since the last call, as ``(peer, bytes)`` in arrival order.
+    """
 
     async def advertise(self, payload: bytes) -> None: ...
     async def nearby(self) -> list[tuple[str, bytes]]: ...
     async def send(self, peer: str, payload: bytes) -> None: ...
+    async def receive(self) -> list[tuple[str, bytes]]: ...
 
 
 @dataclass
@@ -496,21 +504,82 @@ def read_log(path: str | os.PathLike[str]) -> tuple[SignedMessage, ...]:
     return tuple(_parse_log(Path(path).read_bytes())[0])
 
 
-class BleakLinuxBridge:
-    """Optional Linux BLE dependency boundary.
+BLE_SERVICE_UUID = "c8bb30d2-ec5d-4409-add7-56c07893a16c"
+"""GATT service a BT peripheral advertises and serves."""
+BLE_WRITE_UUID = "c146a90b-7975-4ea9-9231-8efec8f888bf"
+"""Characteristic a central writes fragments to (write without response)."""
+BLE_NOTIFY_UUID = "380a4caf-4679-4077-a78b-3803a1b7e270"
+"""Characteristic a peripheral sends fragments on, as notifications."""
 
-    Bleak supplies central scanning but not a portable GATT peripheral across all
-    Linux distributions.  Node operators provide the BlueZ GATT server backend;
-    this class detects the optional dependency honestly instead of faking radio I/O.
+
+class BleakLinuxBridge:
+    """Optional BLE central on ``bleak``: a ``RadioBridge`` for ``ble.BleTransport``.
+
+    Bleak supplies a central, not a portable GATT peripheral across all Linux
+    distributions. ``nearby`` connects to peripherals that advertise
+    ``BLE_SERVICE_UUID``; ``send`` writes to ``BLE_WRITE_UUID``; notifications
+    on ``BLE_NOTIFY_UUID`` come back from ``receive``. Node operators provide
+    the BlueZ GATT server that advertises and serves that service, so
+    ``advertise`` raises instead of faking radio I/O. Set the transport's
+    ``mtu`` to at most the negotiated ATT MTU minus 3. Not yet run on real
+    hardware.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, scan_timeout: float = 5.0) -> None:
         try:
             import bleak  # type: ignore[import-not-found]
         except ImportError as exc:
             raise RuntimeError("BT BLE support requires: pip install 'bt[ble]'") from exc
         self.bleak = bleak
+        self.scan_timeout = scan_timeout
+        self._clients: dict[str, Any] = {}
+        self._inbox: list[tuple[str, bytes]] = []
 
     async def scan(self, timeout: float = 5.0) -> list[str]:
         devices = await self.bleak.BleakScanner.discover(timeout=timeout)
         return sorted(device.address for device in devices if device.address)
+
+    async def advertise(self, payload: bytes) -> None:
+        raise NotImplementedError("bleak is a BLE central; a BlueZ GATT server advertises the BT service")
+
+    async def nearby(self) -> list[tuple[str, bytes]]:
+        """Connect to new peripherals that advertise the BT service; list every connected one."""
+        devices = await self.bleak.BleakScanner.discover(timeout=self.scan_timeout, service_uuids=[BLE_SERVICE_UUID])
+        for device in devices:
+            held = self._clients.get(device.address)
+            if held is not None and held.is_connected:
+                continue
+            client = self.bleak.BleakClient(device)
+            try:
+                await client.connect()
+                await client.start_notify(BLE_NOTIFY_UUID, self._notified(device.address))
+            except (self.bleak.exc.BleakError, OSError):
+                continue
+            self._clients[device.address] = client
+        for address in [address for address, client in self._clients.items() if not client.is_connected]:
+            del self._clients[address]
+        return [(address, b"") for address in sorted(self._clients)]
+
+    async def send(self, peer: str, payload: bytes) -> None:
+        client = self._clients.get(peer)
+        if client is None or not client.is_connected:
+            raise ConnectionError(f"{peer} is not connected")
+        try:
+            await client.write_gatt_char(BLE_WRITE_UUID, payload, response=False)
+        except self.bleak.exc.BleakError as exc:
+            raise ConnectionError(str(exc)) from exc
+
+    async def receive(self) -> list[tuple[str, bytes]]:
+        batch, self._inbox = self._inbox, []
+        return batch
+
+    async def close(self) -> None:
+        for client in self._clients.values():
+            with contextlib.suppress(self.bleak.exc.BleakError, OSError):
+                await client.disconnect()
+        self._clients.clear()
+
+    def _notified(self, address: str) -> Callable[[Any, bytearray], None]:
+        def received(_characteristic: Any, data: bytearray) -> None:
+            self._inbox.append((address, bytes(data)))
+        return received

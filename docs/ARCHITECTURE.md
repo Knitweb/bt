@@ -350,6 +350,52 @@ These rules sit on top of the frozen wire format and do not change it.
   nothing. `now` is passed, not read from a clock. `max_future_skew` bounds
   future-dated captures; it defaults to no bound until #79 sets a value.
 
+## Bluetooth LE Transport
+
+These rules sit on top of the frozen wire format and do not change it.
+
+- **Adapter**: `BleTransport` (`src/bt/ble.py`) binds a node's `Gossip` to a
+  radio, any `RadioBridge`. A BLE peer is just another gossip link, keyed by
+  the radio's address for it, so seen-sets, hops, priority classes and
+  `FORWARD_QUOTA` apply unchanged. `step()` drains what arrived, acknowledges
+  it, re-offers what was never acknowledged and sends each link its
+  `Gossip.outbox`; `run()` repeats that, so relaying needs no user action. A
+  node without a profile relays like any other.
+- **Fragments**: a link takes at most `mtu` bytes per write (the negotiated ATT
+  MTU minus 3; default 182, at least 64). A frame crosses as fragments with a
+  26-byte link header: kind, the first 16 bytes of the frame's SHA-256, hops,
+  frame size, index and count. Hops travel in this header, never in the frame.
+- **Integrity**: the receiver puts fragments back together per link and frame
+  key, checks size and SHA-256, parses the bytes strictly and hands the
+  message to `Gossip.receive`, which checks the author's signature. A relay
+  never changes a byte. Lost, reordered and duplicated fragments only delay a
+  frame; a corrupted or conflicting fragment drops the partial frame.
+- **Bounds**: a frame is at most `MAX_FRAME_BYTES` (128 KiB, enough for a
+  `chunk` message of `MAX_CHUNK_BYTES` hex data). A larger frame never goes
+  out over BLE, and a receiver refuses it from the announced size before
+  keeping anything. At most 16 partial frames per link and 64 in all are kept,
+  oldest dropped first, each for 60 s after its last fragment.
+- **Acknowledgement**: a receiver acknowledges every frame gossip took, new or
+  a copy, with kind `0x02` plus the frame key. A message without an
+  acknowledgement within `ack_timeout` (30 s) is forgotten in that link's
+  seen-set (`Gossip.forget`) and offered again. A lost fragment, a link that
+  drops mid-transfer or a rate-limited backlog therefore only delays
+  delivery. A forged acknowledgement can only stop retries over that one link.
+- **Clock**: the transport never passes `now` to gossip, so the 300 s
+  `max_age` window does not refuse a record that waited hours for a link; the
+  store's `relay_ttl` bounds that instead. Partial frames and unacknowledged
+  sends live in memory; after a restart a node offers its messages again and
+  receivers drop the copies by message ID.
+- **Radios**: `SimulatedAir` is an in-memory radio with injectable loss,
+  duplication, corruption and reordering. `tests/test_ble_conformance.py` runs
+  the transport-conformance suite through it, and `tests/test_ble.py` covers
+  the link faults and the capture-to-base path. `BleakLinuxBridge`
+  (`pip install 'bt[ble]'`) is a BLE central: it connects to peripherals that
+  advertise `BLE_SERVICE_UUID`, writes fragments to `BLE_WRITE_UUID` and
+  receives them as notifications on `BLE_NOTIFY_UUID`. The peripheral side
+  needs a BlueZ GATT server, which node operators provide. Neither has run on
+  real devices yet.
+
 ## Mesh Status in Plain Words
 
 `bt.status` (#84) tells a user what the mesh is doing without protocol words,

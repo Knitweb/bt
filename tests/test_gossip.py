@@ -197,3 +197,12 @@ def test_gossip_forwards_nothing_a_hostile_relay_forged(case, version):
     node.receive(genuine, peer=SEEN_BY_THE_RELAY, hops=0)
     assert node.outbox(SEEN_BY_THE_RELAY) == ()
     assert [(frame(message), hops) for message, hops in node.outbox("next")] == [(frame(genuine), 1)]
+
+
+def test_forget_offers_a_message_to_that_peer_again():
+    node, message = _node(), _message(1)
+    node.receive(message)
+    assert node.outbox("p") == ((message, 1),) and node.outbox("p") == ()
+    node.forget("p", message.message_id)
+    node.forget("never-seen", message.message_id)
+    assert node.outbox("p") == ((message, 1),) and node.outbox("q") == ((message, 1),)

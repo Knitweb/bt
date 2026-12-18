@@ -32,8 +32,10 @@ node that knows one bootstrap peer learns that peer's other verified peers;
 profileless nodes still relay. A mailbox relay holds signed, addressed messages
 for an offline peer and replays them, unchanged, when it reconnects. Message
 logs captured offline on several devices merge by message ID without
-conflicts, into one order that every node derives. The
-optional `bt[ble]` extra supplies Linux BLE scanning; a BlueZ GATT backend is
+conflicts, into one order that every node derives. Over Bluetooth LE, a
+transport adapter fragments each frame to the link's MTU, checks the
+reassembled bytes and treats every BLE peer as one more gossip link. The
+optional `bt[ble]` extra supplies a BLE central; a BlueZ GATT backend is
 required by node operators for real peripheral serving.
 
 ## Local Market Beacon
