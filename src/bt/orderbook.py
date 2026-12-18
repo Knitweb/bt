@@ -27,6 +27,9 @@ class OrderBook:
         self.pair = pair
         self._entries: dict[str, BookEntry] = {}
 
+    def __contains__(self, order_id: object) -> bool:
+        return order_id in self._entries
+
     def add(self, signed_order: SignedOrder, now: int | None = None, verify_signature: bool = True) -> str:
         order = signed_order.order
         if order.pair != self.pair:

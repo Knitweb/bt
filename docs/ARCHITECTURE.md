@@ -79,6 +79,13 @@ when chains and assets are known. It must reject real-funds orders unless:
 This prevents the UI from treating a PULSE offer as safe just because the local order
 signature and actor checks are valid.
 
+An order already booked as a signed dry-run stays a dry-run. `submit_real_funds_order`
+refuses its order ID even when the gate is ready, and the order ID is the canonical
+hash of the order content, so the same content signed again is refused too. To trade
+real funds, the maker signs a new order, for example with a new nonce, and submits
+it through the gate. An order that is already real-funds may be submitted again
+without changing its label.
+
 ## Serverless Target
 
 The target architecture avoids privileged hosts:
