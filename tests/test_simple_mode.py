@@ -29,7 +29,7 @@ def test_page_polls_a_same_origin_node_and_falls_back_to_its_own_counts():
     assert 'const LOCAL_HOSTS = ["127.0.0.1", "localhost", "[::1]"];' in APP
     assert "if (LOCAL_HOSTS.includes(location.hostname))" in APP
     assert "Object.entries(BTMeshStatus.FIELDS)" in APP  # only known fields, typed
-    assert "const lines = state.node ? BTMeshStatus.describe(state.node, lang) : own;" in APP
+    assert "const lines = state.node ? meshLines(state.node, lang) : own;" in APP
     assert "http://" not in APP  # no fixed node address: same origin only
 
 
@@ -46,7 +46,7 @@ def test_simple_view_is_a_stored_toggle_and_expert_is_the_default():
 
 def test_every_plain_label_used_by_the_page_exists():
     keys = set(re.findall(r'data-plain="(\w+)"', HTML)) | set(re.findall(r'plain\("(\w+)"', APP))
-    assert {"confirm_order", "device", "you", "deal", "practice"} <= keys
+    assert {"confirm_order", "device", "you", "deal", "practice", "trial"} <= keys
     for key in keys:
         assert re.search(rf"\b{key}: \"", SIMPLE), key
 

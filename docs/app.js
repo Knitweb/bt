@@ -493,12 +493,19 @@ function meshLine(item, node = document.createElement("li")) {
   return node;
 }
 
+function meshLines(counts, lang) {
+  // The simple view says "practice order" where the status line says dry-run.
+  return BTMeshStatus.describe(counts, lang).map((item) => (
+    simpleView() && item.state === "trial" ? { ...item, text: plain("trial", { n: counts.trial_orders }) } : item
+  ));
+}
+
 function renderMesh() {
   // Badge and details come from a live node when there is one, else from the
   // page. The ticket always shows the orders signed on this page.
   const lang = pageLang();
-  const own = BTMeshStatus.describe(meshCounts(), lang);
-  const lines = state.node ? BTMeshStatus.describe(state.node, lang) : own;
+  const own = meshLines(meshCounts(), lang);
+  const lines = state.node ? meshLines(state.node, lang) : own;
   document.getElementById("meshStatus").dataset.source = state.node ? "node" : "page";
   meshLine(lines[0], document.getElementById("meshBadge"));
   document.getElementById("meshDetails").replaceChildren(...lines.map((item) => meshLine(item)));
