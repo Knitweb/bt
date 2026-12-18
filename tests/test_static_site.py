@@ -105,3 +105,15 @@ def test_eurbt_legacy_reconstruction_is_evidence_based() -> None:
     assert "innerHTML" not in html
     assert 'onclick="' not in html
     assert "onclick='" not in html
+
+
+def test_trade_ui_has_a_plain_language_mesh_status_badge() -> None:
+    html = read_doc("index.html")
+
+    assert '<details class="mesh-status" id="meshStatus">' in html
+    assert '<span id="meshBadge" class="mesh-line" role="status" aria-live="polite">' in html
+    assert '<span class="mesh-icon" aria-hidden="true">' in html
+    assert 'id="meshDetails"' in html
+    assert 'id="ticketStatus"' in html
+    assert html.index('src="./mesh-status.js"') < html.index('src="./app.js"')
+    assert "BTMeshStatus.describe" in read_doc("app.js")

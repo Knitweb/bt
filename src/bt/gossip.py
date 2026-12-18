@@ -93,6 +93,10 @@ class Gossip:
             sent.append((message, live[message_id] + 1))
         return tuple(sent)
 
+    def peers(self) -> tuple[str, ...]:
+        """Neighbours with a seen-set, least recently used first."""
+        return tuple(self._seen)
+
     def seen(self, peer: str) -> frozenset[str]:
         """IDs ``peer`` is known to have: this node sent them or received them from it."""
         return frozenset(self._seen.get(peer, ()))

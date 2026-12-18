@@ -350,6 +350,29 @@ These rules sit on top of the frozen wire format and do not change it.
   nothing. `now` is passed, not read from a clock. `max_future_skew` bounds
   future-dated captures; it defaults to no bound until #79 sets a value.
 
+## Mesh Status in Plain Words
+
+`bt.status` (#84) tells a user what the mesh is doing without protocol words,
+so Low- and Medium-literacy roles can tell whether an order left the device.
+
+- **Counts**: `mesh_status(gossip, own_sender=..., now=..., linked=...)` reads
+  the store, gossip seen-sets, `Mailbox`, `PeerBook`, a `reconcile` result and
+  `BtMarket.order_mode`. It only reads inventories and seen-sets, never
+  `outbox` or `replay`, so checking status never marks a message as sent.
+- **Nearby and relays**: `linked` is the link layer's word for who is in reach
+  now. A linked peer without a profile counts as nearby. It counts as a relay
+  only with a fresh, active descriptor naming a `relay:` transport.
+- **Waiting and sealed**: a message of this node waits, and an order stays
+  sealed, until some peer's seen-set holds it. Seen-sets live in memory, so
+  after a restart an item can count as waiting again until the next contact.
+- **Lines**: `MeshStatus.describe(lang)` gives one line per state, the
+  connection line first (the badge). Each line has an icon and a text, never
+  colour alone, in English and Dutch. No line contains envelope, nonce, DHT,
+  signature or ID jargon; `tests/test_mesh_status.py` checks both languages.
+- **Browser**: `docs/mesh-status.js` holds the same `describe`, checked against
+  Python case by case. The trade page has no radio or relay link yet, so it
+  shows itself as offline, with each order signed there sealed and a dry-run.
+
 ## Non-Goals For This First Version
 
 - No real BT token issuance.
