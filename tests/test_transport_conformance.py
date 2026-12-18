@@ -9,6 +9,8 @@ byte, under its genuine sender and message ID.
 is rejected the genuine message is still accepted, so the forgery spent none of
 the author's quota and recorded none of the author's nonces.
 
+The same attacks also run through a mailbox relay's deposit and replay (#73).
+
 No case depends on the ``max_age`` acceptance window (#79): every store uses an
 injected clock and ``ingest`` is called without ``now``.
 """
@@ -22,7 +24,9 @@ import pytest
 
 from bt.bluetooth import MessageStore, SignedMessage, bluetooth_peer_id, frame
 from bt.canonical import canonical_bytes, record_id
+from bt.gossip import Gossip
 from bt.keys import Keypair
+from bt.mailbox import Mailbox
 
 AUTHOR = Keypair.from_private_hex("00" * 31 + "01")
 RELAY = Keypair.from_private_hex("00" * 31 + "02")
@@ -315,3 +319,93 @@ def test_relay_order_duplicates_drops_and_forgeries_never_change_what_a_node_hol
     assert _held(node) == expected
     assert _held(_store(log_path=log)) == expected
     assert sorted(log.read_bytes().splitlines()) == sorted(expected.values())
+
+
+# Mailbox replay (#73). A mailbox is a relay that holds mail for an offline
+# recipient, so the same attacks run through deposit and replay: a forgery is
+# held nowhere and uses none of the author's mailbox quota, and the recipient
+# gets only the genuine frame, byte for byte.
+
+RECIPIENT = Keypair.from_private_hex("00" * 31 + "04")
+RECIPIENT_ID = bluetooth_peer_id(RECIPIENT.public_hex)
+ADDRESSED = _signed(nonce="mailbox-1", payload={"ids": ["sha256:abc", "sha256:def"], "recipient": RECIPIENT_ID})
+
+
+def _redirected(message: SignedMessage, **options: Any) -> list[bytes]:
+    return [_relay_edit(message, payload={**message.payload, "recipient": RELAY_ID}, **options)]
+
+
+MAILBOX_FORGERIES: dict[str, Callable[[SignedMessage], list[bytes]]] = {
+    "any byte flipped": lambda m: [
+        bytes(raw[:index]) + bytes([raw[index] ^ mask]) + bytes(raw[index + 1:])
+        for raw in [frame(m)] for index in range(len(raw)) for mask in (0x01, 0x20, 0x80)],
+    **{f"sender swap: {case}": (lambda case: lambda m: [_relay_edit(m, **SENDER_SWAPS[case])])(case) for case in SENDER_SWAPS},
+    **{f"re-signing: {case}": (lambda case: lambda m: [_relay_edit(m, **RE_SIGNINGS[case](m))])(case) for case in RE_SIGNINGS},
+    **{f"header edit: {case}": (lambda case: lambda m: [_relay_edit(m, **HEADER_EDITS[case](m))])(case) for case in HEADER_EDITS},
+    **{f"truncation: {case}": TRUNCATIONS[case] for case in TRUNCATIONS},
+    **{f"injection: {case}": (lambda case: lambda m: [INJECTIONS[case](m)])(case) for case in INJECTIONS},
+    "message_id of other content": lambda m: [canonical_bytes({**m.to_dict(), "message_id": _signed(nonce="other").message_id})],
+    "recipient rewritten": _redirected,
+    "recipient rewritten, signed by the relay": lambda m: _redirected(m, sign_with=RELAY),
+    "recipient removed": lambda m: [_relay_edit(m, payload={"ids": m.payload["ids"]})],
+}
+
+
+def _mailbox(**options: Any) -> Mailbox:
+    return Mailbox(Gossip(_store(rate_limit=1)), **options)
+
+
+def _deposit(mailbox: Mailbox, raw: bytes) -> SignedMessage | None:
+    """What a mailbox does with bytes from a relay: parse strictly, then deposit. None if rejected."""
+    try:
+        message = SignedMessage.from_dict(json.loads(raw))
+        mailbox.deposit(message)
+    except ValueError:
+        return None
+    return message
+
+
+def _delivered(mailbox: Mailbox) -> list[bytes]:
+    return [frame(message) for message in mailbox.replay(RECIPIENT_ID)]
+
+
+@pytest.mark.parametrize("case", MAILBOX_FORGERIES)
+def test_a_mailbox_holds_no_forgery_and_replays_only_the_genuine_frame(case):
+    for raw in MAILBOX_FORGERIES[case](ADDRESSED):
+        mailbox = _mailbox(quota=1)
+        assert _deposit(mailbox, raw) is None, raw
+        assert mailbox.inventory() == () and _held(mailbox.gossip.store) == {}
+        assert mailbox.deposit(ADDRESSED) is True
+        delivered = _delivered(mailbox)
+        assert delivered == [frame(ADDRESSED)]
+        recipient = _store(rate_limit=1)
+        assert _receive(recipient, delivered[0]) == ADDRESSED and _held(recipient) == {ADDRESSED.message_id: frame(ADDRESSED)}
+
+
+@pytest.mark.parametrize("case", REENCODINGS)
+def test_a_mailbox_replays_a_re_encoded_deposit_as_the_genuine_frame(case):
+    mailbox = _mailbox()
+    assert _deposit(mailbox, REENCODINGS[case](ADDRESSED)) == ADDRESSED
+    assert _delivered(mailbox) == [frame(ADDRESSED)]
+
+
+MAIL = (ADDRESSED, _signed(nonce="mailbox-2", payload={"ids": ["sha256:abc"], "recipient": RECIPIENT_ID}),
+        _signed(OTHER, nonce="mailbox-3", payload={"ids": ["sha256:def"], "recipient": RECIPIENT_ID}),
+        _signed(OTHER, nonce="mailbox-4", payload={"ids": ["sha256:abc"], "recipient": RELAY_ID}))
+
+
+@pytest.mark.parametrize("schedule", RELAY_SCHEDULES)
+def test_swapping_one_mailbox_for_another_delivers_the_same_frames(schedule):
+    """Mailbox A gets a hostile relay's schedule, mailbox B the plain one; the recipient ends up the same."""
+    first, second = _mailbox(), _mailbox()
+    for raw in RELAY_SCHEDULES[schedule](MAIL):
+        _deposit(first, raw)
+    for message in MAIL[::-1]:
+        second.deposit(message)
+    assert first.inventory() == second.inventory() == tuple(sorted(message.message_id for message in MAIL))
+    from_first, from_second = _delivered(first), _delivered(second)
+    assert from_first == from_second and sorted(from_first) == sorted(frame(message) for message in MAIL[:3])
+    recipient = _store()
+    for raw in from_first + from_second:
+        _receive(recipient, raw)
+    assert _held(recipient) == {message.message_id: frame(message) for message in MAIL[:3]}

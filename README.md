@@ -29,7 +29,8 @@ BT's active protocol is `bt.bluetooth.v1`: capability advertisements, inventory,
 want/record exchange and payload chunks are signed, replay-safe messages. A
 node can publish a signed peer descriptor (a `capability` message), so a new
 node that knows one bootstrap peer learns that peer's other verified peers;
-profileless nodes still relay. The
+profileless nodes still relay. A mailbox relay holds signed, addressed messages
+for an offline peer and replays them, unchanged, when it reconnects. The
 optional `bt[ble]` extra supplies Linux BLE scanning; a BlueZ GATT backend is
 required by node operators for real peripheral serving.
 
