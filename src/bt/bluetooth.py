@@ -28,6 +28,15 @@ MESSAGE_TYPES = frozenset({
     "capability", "inventory", "want", "record", "chunk",
     "presence", "offer", "dm-invite", "dm-accept", "dm-ciphertext",
 })
+PRIORITY_CRITICAL = 0
+PRIORITY_NORMAL = 1
+FORWARD_QUOTA = (3, 1)
+"""Forwarding slots per round for the critical and the normal class.
+
+While both classes have messages waiting, at most 3 of every 4 slots go to
+critical messages, so normal traffic is never starved. A class with nothing
+waiting gives its slots to the other.
+"""
 
 
 _PROTOCOL_VERSION = re.compile(r"bt\.bluetooth\.v([1-9][0-9]{0,8})")
@@ -158,6 +167,19 @@ class SignedMessage:
         return message
 
 
+def priority_class(message: SignedMessage) -> int:
+    """Forwarding class, read only from signed content.
+
+    A message is critical only if this node can interpret its version and its
+    signed payload holds ``"priority": "critical"``. Any other value, and every
+    relay-only newer version, is normal. A relay cannot add or change the tag
+    without breaking the signature.
+    """
+    if message.supported and message.payload.get("priority") == "critical":
+        return PRIORITY_CRITICAL
+    return PRIORITY_NORMAL
+
+
 class RadioBridge(Protocol):
     """Minimal BLE backend contract; bytes are opaque BT protocol frames."""
 
@@ -193,6 +215,9 @@ class MessageStore:
     after its signed ``created_at``, measured with ``now`` or the injected
     clock. Expired relays leave ``relay_inventory``, ``get`` and, on
     ``compact``, the log. Messages this node can interpret never expire.
+
+    ``forward_order`` picks what to send in a short contact window: signed
+    critical messages first, each class capped by ``FORWARD_QUOTA``.
 
     A log has one writer: one store, in one thread. Directory entries are
     synced on POSIX only. If a failed append cannot be rolled back, the store
@@ -264,6 +289,32 @@ class MessageStore:
         """IDs of unexpired newer-version messages kept only to forward unchanged."""
         self.expire(now=now)
         return tuple(sorted(self._relay))
+
+    def forward_order(self, budget: int | None = None, *, now: int | None = None) -> tuple[str, ...]:
+        """IDs of every message to forward, in transmit order, at most ``budget``.
+
+        Covers ``inventory()`` and the unexpired ``relay_inventory()``. Within a
+        ``priority_class``, older signed ``created_at`` goes first, then the lower
+        message ID. Classes take turns by ``FORWARD_QUOTA``, critical first. The
+        order depends only on signed content, so nodes holding the same messages
+        pick the same order, and a smaller budget picks a prefix of a larger one.
+        Priority changes only this order: never verification, dedup or replay
+        state.
+        """
+        if budget is not None and (type(budget) is not int or budget < 0):
+            raise ValueError("budget must be a non-negative integer")
+        self.expire(now=now)
+        queues: list[list[str]] = [[] for _ in FORWARD_QUOTA]
+        for message in sorted((*self._messages.values(), *self._relay.values()), key=lambda item: (item.created_at, item.message_id)):
+            queues[priority_class(message)].append(message.message_id)
+        order: list[str] = []
+        cursors = [0] * len(queues)
+        while any(cursor < len(queue) for cursor, queue in zip(cursors, queues)):
+            for index, share in enumerate(FORWARD_QUOTA):
+                taken = queues[index][cursors[index]:cursors[index] + share]
+                order.extend(taken)
+                cursors[index] += len(taken)
+        return tuple(order if budget is None else order[:budget])
 
     def get(self, message_id: str, *, now: int | None = None) -> SignedMessage | None:
         message = self._messages.get(message_id)
